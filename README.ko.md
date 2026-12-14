@@ -1,0 +1,82 @@
+# couchduet
+
+[English](README.md) · [CI](https://github.com/fjvbn2003/couchduet/actions/workflows/ci.yml) · [두 VM 실측](tests/two-guest.json) · [기여 방법](CONTRIBUTING.ko.md) · [브랜치 정책](BRANCHING.md) · [보안](SECURITY.md)
+
+**CouchDB 두 대 사이에서 어떤 문서가 바뀔지 검토한 뒤 리비전 ID와 첨부 파일을 그대로 복사합니다.**
+
+한쪽에서 변경한 작은 업무 데이터베이스를 점검 시간에 대기 서버로 옮기는 도구입니다.
+충돌이 하나라도 있으면 전체 전송을 막고, 원본에서 사라진 문서는 대기 서버에 남깁니다.
+Linux 또는 macOS에서 Python 3.9 이상과 [실행 파일 하나](bin/couchduet)로 동작합니다.
+CouchDB에 상시 복제 작업이나 로그인 정보를 저장하지 않습니다.
+
+## 직접 시험하기
+
+```sh
+make lint test
+make integration
+```
+
+두 번째 명령은 Docker 또는 `RUNTIME=podman`으로 로컬 루프백에 CouchDB 두 대를
+띄웁니다. 한글과 슬래시가 들어간 문서 ID, 압축된 영수증, 바이너리 첨부 파일을 사용합니다.
+검토 후 변경된 문서를 거부하고, 정상 복사 후 원본 삭제와 두 종류의 충돌을 재현합니다.
+[실제 VM 두 대에서 실행한 결과](tests/two-guest.json)를 확인할 수 있습니다.
+
+## 두 노드 운영 절차
+
+서버 UUID가 다른 CouchDB 3 두 대와 기존 업무 데이터베이스를 준비합니다.
+별도 백업의 복원 가능성을 확인하고 양쪽의 클라이언트 쓰기, 영구 삭제, 다른 복제를 멈춥니다.
+
+```sh
+src=https://couch-a.example.org/orders
+dst=https://couch-b.example.org/orders
+bin/couchduet plan "$src" "$dst"
+```
+
+| 상태 | 동작 |
+| --- | --- |
+| A에만 새 문서가 있음 | 같은 리비전으로 생성 |
+| B의 현재 리비전이 A의 이력에 있음 | 같은 계보의 최신 버전으로 갱신 |
+| 현재 리비전, 문서 내용, 첨부 파일이 일치 | 유지 |
+| A에 없거나 삭제됐고 B에는 남아 있음 | B의 사본 보존 및 차이 보고 |
+| 여러 갈래의 이력, 서로 다른 계보, 확인할 수 없는 선조, B에서 지운 문서의 부활, 같은 리비전의 서로 다른 내용 | 전체 전송 차단 |
+| 양쪽 모두 삭제됐거나 없음 | 삭제 이력 제외 |
+
+계획에는 문서 ID와 리비전이 들어 있으므로 출력물을 보호하세요. `--json`도 지원합니다.
+차단된 계획에는 승인값이 없습니다. 검토가 끝나고 다른 쓰기 경로가 차단된 것을 확인한 뒤
+승인값 64자리를 `REVIEWED_PLAN`에 지정합니다.
+
+```sh
+bin/couchduet apply "$src" "$dst" --quiesced --approve "$REVIEWED_PLAN"
+bin/couchduet verify "$src" "$dst"
+bin/couchduet check "$src" "$dst" --json
+```
+
+`--quiesced`는 운영자가 쓰기 중단을 확인했다는 표시입니다. 다른 쓰기 작업을 직접 막을 수 없습니다.
+`apply`는 두 서버 UUID, 변경 순서 토큰, 리비전, 본문 해시를 다시 확인합니다.
+[복제 프로토콜](https://docs.couchdb.org/en/stable/replication/protocol.html)에 따라
+`new_edits=false`로 한 번에 요청하고 응답과 실제 반영 결과를 다시 읽습니다.
+[일괄 쓰기](https://docs.couchdb.org/en/stable/api/database/bulk-api.html)는 일부만 성공할 수 있고
+동시 쓰기는 충돌을 만들 수 있습니다. 실패하면 쓰기를 계속 차단하고 양쪽을 보존한 뒤 새 계획을 검토하세요.
+업무 기준으로 충돌을 해소하고 운영자가 복구를 결정합니다. 자동 승격은 없습니다.
+
+## 점검 범위와 한도
+
+- `check`와 `verify`는 살아 있는 문서의 일치를 요구합니다. 보존한 문서 때문에 반영 후에도
+  차이를 보고할 수 있습니다. `check --prometheus`에는 문서 ID와 내용이 포함되지 않습니다.
+  종료 코드 0은 성공, 1은 차이·충돌·실행 실패, 2는 인자나 설정 오류입니다.
+- [변경 피드](https://docs.couchdb.org/en/stable/api/database/changes.html)에서 전체를 읽고
+  순서 토큰을 다시 확인합니다. 기본 한도는 데이터베이스당 삭제 표시를 포함한 ID 1,000개,
+  Base64 첨부를 포함한 문서 JSON 8 MiB입니다. `--max-docs`, `--max-bytes`,
+  `--page-size`(기본 100), `--timeout`(명령 전체 기본 300초)으로 조정합니다.
+  검증에 본문 크기의 몇 배에 해당하는 메모리와 반복 전송이 필요할 수 있습니다.
+- 저장된 첨부 파일의 MD5를 확인하고, gzip이면 압축 해제 크기를 제한한 뒤 JSON 내용과 대조합니다.
+  실제 내용 비교에는 SHA-256을 씁니다. MD5만으로 출처를 보장할 수 없습니다.
+- 표준 리비전 ID를 쓰는 일반 문서에 한정합니다. 디자인 문서가 있으면 중단합니다.
+  로컬 문서, 사용자와 권한, 과거 본문, 영구 삭제 이력과 전체 삭제 기록은 복사하지 않습니다.
+  정리된 이력은 수동 대조가 필요할 수 있습니다. 별도 백업을 유지하세요.
+
+`COUCHDUET_A_USER`, `COUCHDUET_A_PASSWORD`를 환경으로 주입하고 B에도 별도 계정을 설정합니다.
+Bearer 인증을 설정했다면 `COUCHDUET_A_TOKEN`, `COUCHDUET_B_TOKEN`을 사용합니다.
+양쪽 읽기 권한과 반영 시에만 B 쓰기 권한을 부여하세요. URL에는 인증 정보를 넣지 마세요.
+HTTPS는 시스템 인증서 또는 `--ca-file`의 PEM 묶음을 사용합니다.
+루프백 IP 이외의 평문 HTTP는 `--allow-http`가 필요합니다. 인증 정보가 노출될 수 있어 격리 시험에만 사용하세요.

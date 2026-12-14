@@ -1,0 +1,652 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT-0
+"""Plan and verify a one-way, revision-preserving copy between two CouchDB databases."""
+
+import argparse
+import base64
+import contextlib
+import hashlib
+import http.client
+import json
+import os
+import re
+import signal
+import ssl
+import sys
+import zlib
+from urllib.parse import quote, urlencode, urlsplit
+
+VERSION = "0.1.0"
+TOOL = "couchduet"
+
+
+class Refused(Exception):
+    """A sanitized operational error, safe to print."""
+
+
+class Invalid(Refused):
+    """Do not trust the contents returned by this endpoint."""
+
+
+class Usage(Exception):
+    """Invalid local settings. Never include a credential or raw URL."""
+
+
+class Deadline(Exception):
+    pass
+
+
+def expired(*_):
+    raise Deadline()
+
+
+def need(ok, message):
+    if not ok:
+        raise Invalid(message)
+
+
+def unique(items):
+    result = {}
+    for key, value in items:
+        need(key not in result, "duplicate JSON property")
+        result[key] = value
+    return result
+
+
+def reject_constant(_):
+    raise Invalid("invalid JSON number")
+
+
+def decode(data):
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant)
+    except (ValueError, RecursionError):
+        raise Invalid("invalid JSON response") from None
+    need(isinstance(value, dict), "expected a JSON object")
+    return value
+
+
+def canonical(doc):
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def approval(doc):
+    return hashlib.sha256(canonical(doc)).hexdigest()
+
+
+def parse_url(raw, allow_http):
+    # Keep the authority used for TLS, requests and plan identity identical.
+    if not re.fullmatch(r"https?://[!-~]+", raw) or any(c in raw for c in ("\\", "?", "#")):
+        raise Usage("expected an HTTP(S) endpoint with no userinfo, query or fragment")
+    try:
+        u = urlsplit(raw)
+        host = u.hostname
+        port = u.port if u.port is not None else (443 if u.scheme == "https" else 80)
+    except ValueError:
+        raise Usage("invalid host or port") from None
+    authority = r"(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?"
+    if not host or not port or not re.fullmatch(authority, u.netloc):
+        raise Usage("invalid endpoint authority")
+    if u.scheme == "http" and host not in ("127.0.0.1", "::1") and not allow_http:
+        raise Usage("use HTTPS, or --allow-http only in a trusted test network")
+    addr = "[" + host + "]" if ":" in host else host
+    if port != (443 if u.scheme == "https" else 80):
+        addr += ":" + str(port)
+    return u.scheme + "://" + addr, host, port, u.path
+
+
+def credentials(side):
+    prefix = TOOL.upper() + "_" + side.upper() + "_"
+    user, password, token = [os.getenv(prefix + field) for field in ("USER", "PASSWORD", "TOKEN")]
+    if token is not None:
+        if (
+            user is not None
+            or password is not None
+            or not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,16384}", token)
+        ):
+            raise Usage("invalid or ambiguous token settings for " + side.upper())
+        return {"Authorization": "Bearer " + token}
+    if user is None and password is None:
+        return {}
+    if not user or not password or ":" in user or any(ord(c) < 32 for c in user + password):
+        raise Usage("provide both user and password for " + side.upper())
+    return {"Authorization": "Basic " + base64.b64encode((user + ":" + password).encode()).decode()}
+
+
+class Endpoint:
+    def __init__(self, raw, side, args, context):
+        self.side = side
+        self.origin, self.host, self.port, self.path = parse_url(raw, args.allow_http)
+        self.auth = credentials(side)
+        self.context = context
+        self.timeout = args.timeout
+
+    @contextlib.contextmanager
+    def request(self, method, path, headers=None, body=None, ok=(200,)):
+        if self.origin.startswith("https:"):
+            conn = http.client.HTTPSConnection(
+                self.host, self.port, timeout=self.timeout, context=self.context
+            )
+        else:
+            conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+        try:
+            conn.request(method, path, body=body, headers={**self.auth, **(headers or {})})
+            with conn.getresponse() as reply:
+                if reply.status not in ok:
+                    raise Refused(
+                        "endpoint %s returned HTTP %d for %s" % (self.side.upper(), reply.status, method)
+                    )
+                yield reply
+        except (http.client.HTTPException, OSError, ValueError):
+            raise Refused("could not complete %s on endpoint %s" % (method, self.side.upper())) from None
+        finally:
+            conn.close()
+
+
+def read_limited(reply, limit):
+    data = reply.read(limit + 1)
+    need(len(data) <= limit, "response exceeded the byte limit")
+    size = reply.getheader("Content-Length")
+    if size is not None:
+        need(str(len(data)) == size, "incomplete response")
+    return data
+
+
+def health(args, nodes, reasons, metrics):
+    result = dict(schema=1, tool=TOOL, healthy=not reasons, nodes=nodes, reasons=reasons, metrics=metrics)
+    if args.json:
+        print(json.dumps(result, sort_keys=True))
+    elif args.prometheus:
+        print(TOOL + "_healthy", int(not reasons))
+        for name, up in nodes.items():
+            print('%s_node_up{node="%s"} %d' % (TOOL, name, up))
+        for reason in reasons:
+            print('%s_fault{reason="%s"} 1' % (TOOL, reason))
+        for name, value in metrics.items():
+            print(TOOL + "_" + name, value)
+    elif reasons:
+        print("DEGRADED " + ", ".join(reasons))
+    else:
+        print("HEALTHY")
+    return int(bool(reasons))
+
+
+def options(description, source, dest):
+    parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
+    parser.add_argument("--version", action="version", version="%(prog)s " + VERSION)
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    for name, label in (
+        ("plan", "review the proposed changes and get the approval hash"),
+        ("apply", "recheck and carry out a reviewed plan"),
+        ("verify", "read and verify both copies"),
+        ("check", "report pair health without modifying data"),
+    ):
+        cmd = commands.add_parser(name, description=label, help=label, allow_abbrev=False)
+        cmd.add_argument("source", help=source)
+        cmd.add_argument("target", help=dest)
+        cmd.add_argument(
+            "--timeout", type=int, default=300, help="whole operation deadline in seconds (default 300)"
+        )
+        cmd.add_argument("--ca-file", help="PEM trust roots for both HTTPS endpoints")
+        cmd.add_argument(
+            "--allow-http", action="store_true", help="allow cleartext HTTP on an isolated test network"
+        )
+        if name == "apply":
+            cmd.add_argument("--approve", required=True, help="SHA-256 from a reviewed plan")
+        if name in ("check", "plan"):
+            output = cmd.add_mutually_exclusive_group()
+            output.add_argument("--json", action="store_true")
+            if name == "check":
+                output.add_argument("--prometheus", action="store_true")
+        limits(cmd, name)
+    args = parser.parse_args()
+    if not 1 <= args.timeout <= 86400:
+        raise Usage("--timeout must be between 1 and 86400")
+    if args.cmd == "apply" and not re.fullmatch("[a-f0-9]{64}", args.approve):
+        raise Usage("expected the full 64-character lowercase approval hash")
+    return args
+
+
+def main():
+    os.umask(0o077)
+    args = None
+    try:
+        args = parse_arguments()
+        signal.signal(signal.SIGALRM, expired)
+        signal.alarm(args.timeout)
+        try:
+            context = ssl.create_default_context(cafile=args.ca_file)
+        except (ValueError, OSError):
+            raise Usage("unable to load TLS trust roots") from None
+        a = Endpoint(args.source, "a", args, context)
+        b = Endpoint(args.target, "b", args, context)
+        if (a.host.rstrip("."), a.port) == (b.host.rstrip("."), b.port):
+            raise Usage("use two distinct service endpoints")
+        return perform(args, a, b)
+    except Usage as error:
+        print(TOOL + ":", error, file=sys.stderr)
+        return 2
+    except Deadline:
+        if args and args.cmd == "check":
+            return health(args, dict(a=False, b=False), ["timeout"], {})
+        print(TOOL + ": deadline exceeded. Inspect both endpoints before retrying.", file=sys.stderr)
+    except Refused as error:
+        print(TOOL + ":", error, file=sys.stderr)
+    except (OSError, ValueError, RecursionError, OverflowError):
+        print(TOOL + ": could not validate the response or complete local I/O", file=sys.stderr)
+    except KeyboardInterrupt:
+        print(TOOL + ": interrupted. Review a fresh plan before retrying.", file=sys.stderr)
+    finally:
+        signal.alarm(0)
+    return 1
+
+
+REV = r"([1-9][0-9]{0,8})-([0-9a-f]{32})"
+DIGEST = r"[0-9a-f]{32}"
+DB = r"/[a-z][a-z0-9_$()+-]{0,237}"
+JSON_HEADERS = {"Accept": "application/json", "Content-Type": "application/json"}
+
+
+def limits(cmd, name):
+    cmd.add_argument(
+        "--max-docs", type=int, default=1000, help="total current IDs per database (default 1000)"
+    )
+    cmd.add_argument(
+        "--max-bytes", type=int, default=8 << 20, help="document JSON per database (default 8 MiB)"
+    )
+    cmd.add_argument("--page-size", type=int, default=100, help="rows per changes page (default 100)")
+    if name == "apply":
+        cmd.add_argument(
+            "--quiesced",
+            action="store_true",
+            required=True,
+            help="confirm that all other writes, purges and replication have stopped on both sides",
+        )
+
+
+def parse_arguments():
+    args = options(__doc__, "source https://host/db", "standby https://host/db")
+    if not (
+        1 <= args.max_docs <= 10000 and 1 <= args.max_bytes <= 64 << 20 and 1 <= args.page_size <= 1000
+    ):
+        raise Usage("use positive limits up to 10000 documents, 64 MiB per side and 1000 rows per page")
+    return args
+
+
+def token(value):
+    need(
+        (type(value) is int and value >= 0)
+        or (isinstance(value, str) and 0 < len(value) <= 4096 and value.isprintable()),
+        "invalid sequence token",
+    )
+    return value
+
+
+def rev_id(value):
+    match = re.fullmatch(REV, value) if isinstance(value, str) else None
+    need(match, "invalid revision")
+    return int(match[1]), match[2]
+
+
+def history(doc, head):
+    gen, h = rev_id(head)
+    tree = doc.get("_revisions")
+    need(
+        isinstance(tree, dict) and type(tree.get("start")) is int and tree["start"] == gen,
+        "missing or invalid revision history",
+    )
+    ids = tree.get("ids")
+    need(
+        isinstance(ids, list) and 0 < len(ids) <= min(gen, 10000) and ids[0] == h,
+        "invalid revision lineage",
+    )
+    need(all(isinstance(v, str) and re.fullmatch(DIGEST, v) for v in ids), "invalid ancestor ID")
+    return ["%d-%s" % (gen - i, x) for i, x in enumerate(ids)]
+
+
+def safe_id(name):
+    need(
+        isinstance(name, str)
+        and name
+        and not name.startswith("_")
+        and name not in (".", "..")
+        and "\\" not in name
+        and all(32 <= ord(c) < 0xD800 or 0xE000 <= ord(c) <= 0x10FFFF for c in name)
+        and len(name.encode()) <= 2048,
+        "unsupported document or attachment ID",
+    )
+    return quote(name, safe="")
+
+
+def md5(data):
+    # CouchDB's attachment integrity field. Trust comes from TLS and the operator's release record.
+    return "md5-" + base64.b64encode(hashlib.md5(data, usedforsecurity=False).digest()).decode()
+
+
+class Database:
+    def __init__(self, client, args):
+        if not re.fullmatch(DB, client.path):
+            raise Usage("expected a single lowercase database name in each URL")
+        self.http = client
+        self.args = args
+        self.db = client.path
+        self.url = client.origin + self.db
+        self.docs = {}
+        self.bodies = {}
+        self.size = 0
+        self.attachments = 0
+
+    def get(self, path, limit=1 << 20):
+        with self.http.request("GET", path, JSON_HEADERS) as reply:
+            return read_limited(reply, limit)
+
+    def identity(self):
+        uuid = decode(self.get("/")).get("uuid")
+        need(isinstance(uuid, str) and re.fullmatch(DIGEST, uuid), "CouchDB server UUID unavailable")
+        db = decode(self.get(self.db))
+        need(db.get("db_name") == self.db[1:], "unexpected database")
+        live, deleted = db.get("doc_count"), db.get("doc_del_count")
+        need(all(type(n) is int and n >= 0 for n in [live, deleted]), "invalid document counts")
+        need(live + deleted <= self.args.max_docs, "database exceeds --max-docs")
+        return dict(
+            url=self.url,
+            uuid=uuid,
+            seq=token(db.get("update_seq")),
+            purge=token(db.get("purge_seq")),
+            live=live,
+            deleted=deleted,
+        )
+
+    def leaves(self):
+        since = 0
+        seen = set()
+        total = self.before["live"] + self.before["deleted"]
+        while True:
+            query = urlencode(dict(style="all_docs", since=since, limit=self.args.page_size))
+            info = decode(self.get(self.db + "/_changes?" + query, 8 << 20))
+            results = info.get("results")
+            pending = info.get("pending")
+            stop = token(info.get("last_seq"))
+            need(
+                isinstance(results, list)
+                and len(results) <= self.args.page_size
+                and type(pending) is int
+                and pending >= 0,
+                "invalid changes page",
+            )
+            for row in results:
+                need(isinstance(row, dict), "invalid changes entry")
+                key = row.get("id")
+                safe_id(key)
+                need(
+                    key not in seen and len(seen) < total,
+                    "duplicate document or incorrect document count",
+                )
+                seen.add(key)
+                revisions = row.get("changes")
+                need(
+                    isinstance(revisions, list) and 1 <= len(revisions) <= 128, "invalid revision leaves"
+                )
+                ids = []
+                for item in revisions:
+                    need(isinstance(item, dict), "invalid change")
+                    rev_id(item.get("rev"))
+                    ids.append(item["rev"])
+                deleted = row.get("deleted", False)
+                need(type(deleted) is bool, "invalid tombstone")
+                yield key, sorted(ids), deleted
+            if pending == 0:
+                need(
+                    stop == self.before["seq"] and len(seen) == total,
+                    "incomplete or unstable changes feed",
+                )
+                return
+            need(results and stop != since and len(seen) < total, "changes pagination stalled")
+            since = stop
+
+    def attachment(self, path, head, name, entry):
+        encoded = safe_id(name)
+        need(
+            isinstance(entry, dict)
+            and not entry.get("stub")
+            and not entry.get("follows")
+            and type(entry.get("revpos")) is int
+            and 1 <= entry["revpos"] <= rev_id(head)[0]
+            and isinstance(entry.get("content_type"), str)
+            and isinstance(entry.get("data"), str),
+            "missing attachment body or metadata",
+        )
+        try:
+            body = base64.b64decode(entry["data"], validate=True)
+        except ValueError:
+            raise Invalid("invalid attachment encoding") from None
+        need(entry.get("length", len(body)) == len(body), "attachment length mismatch")
+        stored = body
+        if "encoding" in entry:
+            size = entry.get("encoded_length")
+            need(
+                entry["encoding"] == "gzip" and type(size) is int and 0 < size <= self.args.max_bytes,
+                "unsupported or invalid attachment compression",
+            )
+            # The JSON body contains uncompressed bytes but the digest describes the stored gzip stream.
+            url = path + "/" + encoded + "?" + urlencode({"rev": head})
+            with self.http.request("GET", url, {"Accept-Encoding": "gzip"}) as reply:
+                need(reply.getheader("Content-Encoding") == "gzip", "expected stored gzip representation")
+                stored = read_limited(reply, size)
+            need(len(stored) == size, "incomplete compressed attachment")
+            try:
+                unpack = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                decoded = unpack.decompress(stored, len(body) + 1)
+            except zlib.error:
+                raise Invalid("invalid gzip attachment") from None
+            need(
+                unpack.eof and not unpack.unused_data and decoded == body,
+                "attachment representations differ",
+            )
+        need(md5(stored) == entry.get("digest"), "attachment digest mismatch")
+        self.attachments += 1
+        return dict(
+            sha256=hashlib.sha256(body).hexdigest(), mime=entry["content_type"], revpos=entry["revpos"]
+        )
+
+    def read(self, key, head):
+        path = self.db + "/" + safe_id(key)
+        query = urlencode(dict(rev=head, revs="true", attachments="true", att_encoding_info="true"))
+        raw = self.get(path + "?" + query, self.args.max_bytes - self.size)
+        self.size += len(raw)
+        doc = decode(raw)
+        need(
+            doc.get("_id") == key and doc.get("_rev") == head and "_deleted" not in doc,
+            "document differs from changes feed",
+        )
+        lineage = history(doc, head)
+        attachments = doc.get("_attachments", {})
+        need(isinstance(attachments, dict) and len(attachments) <= 256, "invalid attachment map")
+        content = {k: v for k, v in doc.items() if k not in ("_rev", "_revisions", "_attachments")}
+        content["_attachments"] = {
+            name: self.attachment(path, head, name, v) for name, v in attachments.items()
+        }
+        self.bodies[key] = raw
+        return dict(history=lineage, sha256=approval(content))
+
+    def scan(self):
+        self.before = self.identity()
+        for key, heads, deleted in self.leaves():
+            meta = dict(heads=heads, deleted=deleted)
+            if len(heads) == 1 and not deleted:
+                meta.update(self.read(key, heads[0]))
+            self.docs[key] = meta
+        need(
+            sum(int(x["deleted"]) for x in self.docs.values()) == self.before["deleted"],
+            "changes feed tombstone count mismatch",
+        )
+        self.unchanged()
+
+    def unchanged(self):
+        need(self.before == self.identity(), "database changed during review. Pause writers and retry")
+
+    def submit(self, docs):
+        # Keep the source JSON bytes, including number formatting. No document rewriting.
+        payload = b'{"new_edits":false,"docs":[' + b",".join(docs) + b"]}"
+        with self.http.request(
+            "POST", self.db + "/_bulk_docs", JSON_HEADERS, payload, (201,)
+        ) as response:
+            raw = read_limited(response, 1 << 20)
+        try:
+            reply = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise Invalid("uncertain bulk outcome. Inspect both databases before retrying") from None
+        need(
+            reply == [], "one or more bulk writes were unconfirmed. Inspect a fresh plan before retrying"
+        )
+
+
+def action(a, b):
+    if (a and len(a["heads"]) != 1) or (b and len(b["heads"]) != 1):
+        return "conflict"
+    if not a or a["deleted"]:
+        return "retain" if b and not b["deleted"] else "skip"
+    if not b:
+        return "create"
+    if b["deleted"]:
+        return "conflict"
+    if a["heads"] == b["heads"]:
+        return "same" if a["sha256"] == b["sha256"] else "conflict"
+    if b["heads"][0] in a["history"][1:]:
+        return "advance"
+    return "conflict"
+
+
+def compare(a, b):
+    changes = []
+    for key in sorted(a.docs.keys() | b.docs.keys()):
+        left, right = a.docs.get(key), b.docs.get(key)
+        verb = action(left, right)
+        if verb not in ("skip", "same"):
+            changes.append(
+                dict(
+                    id=key,
+                    action=verb,
+                    source=(left or {}).get("heads", []),
+                    target=(right or {}).get("heads", []),
+                )
+            )
+
+    def count(verb):
+        return sum(x["action"] == verb for x in changes)
+
+    metrics = dict(
+        source_docs=a.before["live"],
+        target_docs=b.before["live"],
+        pending_docs=count("create") + count("advance"),
+        retained_docs=count("retain"),
+        conflicts=count("conflict"),
+        attachments=a.attachments + b.attachments,
+        tombstones=a.before["deleted"] + b.before["deleted"],
+        body_bytes=a.size + b.size,
+    )
+    plan = dict(
+        schema=1,
+        tool=TOOL,
+        source=a.url,
+        target=b.url,
+        blocked=bool(metrics["conflicts"]),
+        metrics=metrics,
+        changes=changes,
+    )
+    if not plan["blocked"]:
+        plan["approval"] = approval([plan, a.before, a.docs, b.before, b.docs])
+    return plan
+
+
+def perform(args, src, dst):
+    a, b = Database(src, args), Database(dst, args)
+    nodes = dict(a=False, b=False)
+    reasons = []
+    for side, db, label in (("a", a, "source"), ("b", b, "target")):
+        try:
+            db.scan()
+            nodes[side] = True
+        except Refused as exc:
+            if args.cmd != "check":
+                raise
+            reasons.append(label + ("_invalid" if isinstance(exc, Invalid) else "_unavailable"))
+    if reasons:
+        return health(args, nodes, reasons, {})
+    if a.before["uuid"] == b.before["uuid"]:
+        if args.cmd == "check":
+            return health(args, nodes, ["identity_mismatch"], {})
+        raise Refused("both URLs resolve to the same CouchDB server UUID")
+    plan = compare(a, b)
+    metrics = plan["metrics"]
+    if args.cmd in ("plan", "apply") and not plan["blocked"]:
+        copies = [x["id"] for x in plan["changes"] if x["action"] in ("create", "advance")]
+        projected = b.size + sum(len(a.bodies[k]) - len(b.bodies.get(k, b"")) for k in copies)
+        need(
+            len(b.docs.keys() | set(copies)) <= args.max_docs,
+            "projected target exceeds --max-docs. No batch sent",
+        )
+        need(projected <= args.max_bytes, "projected target exceeds --max-bytes. No batch sent")
+    if args.cmd == "plan":
+        if args.json:
+            print(json.dumps(plan, sort_keys=True))
+        else:
+            print(a.url, "->", b.url)
+            for change in plan["changes"]:
+                print(
+                    change["action"], json.dumps(change["id"]), change["target"], "->", change["source"]
+                )
+            if plan["blocked"]:
+                print("BLOCKED. Reconcile conflicting revisions or tombstones first.")
+            else:
+                print("Approval", plan["approval"])
+        return int(plan["blocked"])
+    if args.cmd == "check":
+        reasons = [
+            reason
+            for field, reason in (
+                ("conflicts", "conflicts"),
+                ("pending_docs", "pending_changes"),
+                ("retained_docs", "retained_docs"),
+            )
+            if metrics[field]
+        ]
+        return health(args, nodes, reasons, metrics)
+    if args.cmd == "verify":
+        if plan["changes"]:
+            raise Refused("live documents or revisions differ. Inspect a fresh plan")
+        print("Verified %d live documents and their attachments" % metrics["source_docs"])
+        return 0
+    if plan["blocked"] or args.approve != plan["approval"]:
+        raise Refused("conflict or expired review. No batch sent")
+    changes = [x for x in plan["changes"] if x["action"] in ("create", "advance")]
+    if changes:
+        a.unchanged()
+        b.unchanged()
+        b.submit([a.bodies[x["id"]] for x in changes])
+        after = Database(dst, args)
+        after.scan()
+        a.unchanged()
+        out = compare(a, after)["metrics"]
+        need(
+            after.before["uuid"] == b.before["uuid"] and not out["pending_docs"] and not out["conflicts"],
+            "could not verify the applied revisions. Inspect a fresh plan",
+        )
+        for key, doc in b.docs.items():
+            if key not in a.docs or a.docs[key]["deleted"]:
+                need(
+                    after.docs.get(key) == doc, "a retained document changed. Investigate before retrying"
+                )
+        need(
+            not after.docs.keys() - (a.docs.keys() | b.docs.keys()),
+            "unexpected new document after applying the batch",
+        )
+    print(
+        "Verified %d applied revisions, retained %d standby documents"
+        % (len(changes), metrics["retained_docs"])
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

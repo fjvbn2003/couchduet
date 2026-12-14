@@ -1,0 +1,59 @@
+{
+  "guests": 2,
+  "hosts": "Rocky Linux 9.8, separate KubeVirt workers, rootless Podman",
+  "image": "docker.io/library/couchdb@sha256:0ba6b4b8dd823232185fa2c7de04634b925be62f97c9b7cbece7dd9119470e17",
+  "observed_at": "2026-12-14T18:13:26+00:00",
+  "result": {
+    "attachment_bytes_verified": 8756,
+    "conflicted": {
+      "healthy": false,
+      "metrics": {
+        "attachments": 0,
+        "body_bytes": 861,
+        "conflicts": 2,
+        "pending_docs": 1,
+        "retained_docs": 1,
+        "source_docs": 3,
+        "target_docs": 3,
+        "tombstones": 1
+      },
+      "nodes": {
+        "a": true,
+        "b": true
+      },
+      "reasons": [
+        "conflicts",
+        "pending_changes",
+        "retained_docs"
+      ],
+      "schema": 1,
+      "tool": "couchduet"
+    },
+    "exact_original_and_advanced_revision": true,
+    "retained_after_delete": true,
+    "stale_plan_no_writes": true,
+    "unrelated_create_blocked": true,
+    "verified": {
+      "healthy": true,
+      "metrics": {
+        "attachments": 4,
+        "body_bytes": 24830,
+        "conflicts": 0,
+        "pending_docs": 0,
+        "retained_docs": 0,
+        "source_docs": 3,
+        "target_docs": 3,
+        "tombstones": 0
+      },
+      "nodes": {
+        "a": true,
+        "b": true
+      },
+      "reasons": [],
+      "schema": 1,
+      "tool": "couchduet"
+    },
+    "version": "3.5.3"
+  },
+  "source_sha256": "b797c3aa2e579ac32ea4c94b7fd4dc994f19673a8cea35bf22f52d1032afd091"
+}
