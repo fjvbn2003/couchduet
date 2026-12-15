@@ -317,3 +317,65 @@ class Revisions(unittest.TestCase):
         p = self.plan()
         self.apply(p["approval"][:16], 2)
         self.assertEqual(self.b.writes, [])
+
+    def test_standby_checkpoint_covers_advances_attachments_tombstones_and_retained_ids(self):
+        self.a.docs["invoice"] = revision(history="ba", value="new", _attachments=attachment(b"one"))
+        self.b.docs["invoice"] = revision()
+        self.b.docs["old"] = revision("old")
+        self.b.docs["gone"] = revision("gone", history="ba", _deleted=True)
+        self.a.docs["retired"] = revision("retired", history="ba", _deleted=True)
+        plan = self.plan()
+        self.apply(plan["approval"])
+        self.assertNotIn("retired", self.b.docs)
+        digest = plan["standby_sha256"]
+        self.assertEqual(digest, self.plan()["standby_sha256"])
+        self.assertNotEqual(digest, plan["approval"])
+
+        def check(status=0):
+            return report(
+                "audit", self.b.url, "--expect-sha256", digest, "--page-size", "1", status=status
+            )
+
+        before = (self.a.reads, self.a.doc_reads, len(self.b.writes))
+        receipt = check()
+        self.assertTrue(receipt["verified"])
+        self.assertEqual(receipt["metrics"], dict(documents=2, tombstones=1, attachments=1))
+        self.assertNotIn("invoice", str(receipt))
+        self.b.docs["invoice"]["_attachments"] = attachment(b"two")
+        self.assertFalse(check(1)["verified"])
+        self.b.docs["invoice"]["_attachments"] = attachment(b"one")
+        self.b.docs["invoice"]["value"] = "same revision, different body"
+        self.assertFalse(check(1)["verified"])
+        self.b.docs["invoice"]["value"] = "new"
+        self.b.uuid = "c" * 32
+        self.assertFalse(check(1)["verified"])
+        self.b.uuid = "b" * 32
+        removed = self.b.docs.pop("gone")
+        self.assertFalse(check(1)["verified"])
+        self.b.docs["gone"] = removed
+        self.assertTrue(check()["verified"])
+        self.b.docs.pop("old")
+        self.assertFalse(check(1)["verified"])
+        self.assertEqual(before, (self.a.reads, self.a.doc_reads, len(self.b.writes)))
+
+    def test_two_missing_copies_can_pass_pair_verification_but_fail_the_checkpoint(self):
+        p = self.plan()
+        self.apply(p["approval"])
+        self.a.docs.clear()
+        self.b.docs.clear()
+        command("verify", *self.args)
+        args = ["audit", self.b.url, "--expect-sha256", p["standby_sha256"]]
+        self.assertFalse(report(*args, status=1)["verified"])
+        self.b.moving = True
+        self.assertEqual(command(*args, status=1), "")
+        for value in ("", "0" * 63, "a" * 65, "z" * 64):
+            command("audit", self.b.url, "--expect-sha256", value, status=2)
+
+    def test_conflicts_cannot_be_treated_as_a_recovery_point(self):
+        clean = self.plan()
+        self.apply(clean["approval"])
+        self.b.conflicts["invoice"] = [dict(rev="1-" + "d" * 32)]
+        self.assertNotIn("standby_sha256", self.plan(1))
+        self.assertEqual(
+            command("audit", self.b.url, "--expect-sha256", clean["standby_sha256"], status=1), ""
+        )

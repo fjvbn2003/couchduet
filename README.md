@@ -1,6 +1,6 @@
 # couchduet
 
-[한국어](README.ko.md) · [CI](https://github.com/fjvbn2003/couchduet/actions/workflows/ci.yml) · [Two-VM trial](tests/two-guest.json) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md) · [Security](SECURITY.md)
+[한국어](README.ko.md) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=couchduet) · [CI](https://github.com/fjvbn2003/couchduet/actions/workflows/ci.yml) · [Two-VM trial](tests/two-guest.json) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md) · [Security](SECURITY.md)
 
 **Review a one-way CouchDB copy before it changes a single document.**
 
@@ -67,6 +67,40 @@ can partly succeed. A competing write can create another leaf. If anything
 fails, keep traffic stopped, preserve both databases, inspect a fresh plan
 and resolve conflicts in the application. Never treat a timeout as authorization
 to switch traffic. The command does not promote a node.
+
+## Verify B when A is unavailable
+
+A successful comparison can miss data lost from both copies. Starting
+with 0.2, every unblocked plan prints `standby_sha256` for the **expected
+state of B after this batch**. Keep the hash, database URL, time and the
+application checkpoint in an independent, protected record. Use `approval`
+only for `apply`. Review a new plan after upgrading from 0.1. Test the
+audit after the copy before accepting the new checkpoint.
+
+Freeze changes on B and use only B's read credentials. You can run this
+even if A has been powered down.
+
+```sh
+bin/couchduet audit "$dst" --expect-sha256 "$SAVED_STANDBY_SHA256" --json
+```
+
+The hash binds the normalized B URL, server UUID, purge sequence, document
+IDs, leaf revisions, live content, attachments and existing standby
+tombstones. Retained documents stay in scope. An A-only tombstone is
+never copied. The [changes feed](https://docs.couchdb.org/en/stable/api/database/changes.html)
+must provide one unambiguous leaf per ID. Old revision history and the
+database update sequence can differ after replication. They are excluded
+from the checkpoint. Each scan separately checks for concurrent changes.
+
+Require exit 0 and `verified: true`. A mismatch exits 1. An invalid or
+incomplete scan can exit 1 without a report. Incorrect usage exits 2.
+Preserve both histories and investigate before allowing writes. A match
+does not cover later changes, server settings or authorization to promote.
+
+The [two-guest trial](tests/two-guest.json) stopped A and read three
+documents and two attachments from a separate archive database on B.
+The audit rejected a divergent copy and then a new tombstone on the
+archive. The two hosts communicated through WireGuard.
 
 ## Verification and limits
 

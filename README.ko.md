@@ -1,6 +1,6 @@
 # couchduet
 
-[English](README.md) · [CI](https://github.com/fjvbn2003/couchduet/actions/workflows/ci.yml) · [두 VM 실측](tests/two-guest.json) · [기여 방법](CONTRIBUTING.ko.md) · [브랜치 정책](BRANCHING.md) · [보안](SECURITY.md)
+[English](README.md) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=couchduet&lang=ko) · [CI](https://github.com/fjvbn2003/couchduet/actions/workflows/ci.yml) · [두 VM 실측](tests/two-guest.json) · [기여 방법](CONTRIBUTING.ko.md) · [브랜치 정책](BRANCHING.md) · [보안](SECURITY.md)
 
 **CouchDB 두 대 사이에서 어떤 문서가 바뀔지 검토한 뒤 리비전 ID와 첨부 파일을 그대로 복사합니다.**
 
@@ -58,6 +58,37 @@ bin/couchduet check "$src" "$dst" --json
 [일괄 쓰기](https://docs.couchdb.org/en/stable/api/database/bulk-api.html)는 일부만 성공할 수 있고
 동시 쓰기는 충돌을 만들 수 있습니다. 실패하면 쓰기를 계속 차단하고 양쪽을 보존한 뒤 새 계획을 검토하세요.
 업무 기준으로 충돌을 해소하고 운영자가 복구를 결정합니다. 자동 승격은 없습니다.
+
+## A가 중단됐을 때 B 검증하기
+
+두 사본에서 같은 문서가 사라져도 서로 비교하면 일치할 수 있습니다. 0.2부터
+충돌이 없는 계획은 **이번 반영이 끝났을 때 B가 가져야 할 상태**를 계산해
+`standby_sha256`으로 표시합니다. 데이터베이스 주소와 시각, 앱의 마감 기록과
+함께 해시를 별도의 보호된 장소에 보관하세요. `approval`은 `apply`에만 씁니다.
+0.1에서 만든 계획은 새로 검토하세요. 반영 후 아래 검사를 통과한 경우에만
+새 기준으로 확정합니다.
+
+B의 변경을 중지하고 B 읽기 계정만 사용합니다. A의 전원이 꺼져 있어도 실행할 수 있습니다.
+
+```sh
+bin/couchduet audit "$dst" --expect-sha256 "$SAVED_STANDBY_SHA256" --json
+```
+
+정규화한 B 주소, 서버 UUID, 영구 삭제 시퀀스, 문서 ID, 마지막 리비전,
+살아 있는 문서 내용과 첨부파일, B에 남은 삭제 기록을 확인합니다. B에만 둔
+문서도 포함합니다. A에만 있는 삭제 기록은 복사하지 않습니다.
+[변경 피드](https://docs.couchdb.org/en/stable/api/database/changes.html)에서
+각 ID에 마지막 리비전이 정확히 하나여야 합니다. 복제 후 달라질 수 있는 이전
+리비전 이력과 DB 갱신 시퀀스는 해시에서 제외합니다. 검사 도중 변경이 있었는지는 따로 확인합니다.
+
+종료 코드 0과 `verified: true`를 모두 확인하세요. 불일치는 1이고 검사 도중
+오류가 나면 보고서 없이 1로 끝날 수 있습니다. 잘못된 사용은 2입니다.
+쓰기 전환 전에 두 이력을 보존하고 차이를 조사합니다. 일치하더라도 이후 변경분,
+서버 설정, 승격 승인은 별도 확인이 필요합니다.
+
+[두 VM 실험](tests/two-guest.json)에서는 A를 중지하고 WireGuard를 통해 B의
+별도 보관 DB에서 문서 3개와 첨부파일 2개를 읽었습니다. 리비전이 달라진 사본과
+보관 DB에 새로 생긴 삭제 기록을 모두 감지했습니다.
 
 ## 점검 범위와 한도
 

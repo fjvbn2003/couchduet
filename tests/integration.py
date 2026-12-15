@@ -5,6 +5,7 @@ import http.client
 import json
 import secrets
 import time
+from contextlib import ExitStack
 from urllib.parse import quote
 
 from runtime import command, instance, report
@@ -41,7 +42,7 @@ def api(addr, password):
     return call
 
 
-def exercise(a, b, seed):
+def exercise(a, b, seed, *, stop_source=None):
     env = {}
     endpoints = []
     for side, addr in (("a", a), ("b", b)):
@@ -97,6 +98,12 @@ def exercise(a, b, seed):
     command("verify", *args, env=env)
     clean = report("check", *args, env=env)
     assert clean["healthy"] and plan()["changes"] == []
+    # Keep a separate copy on the same B host for the source-loss drill.
+    dst("PUT", "/archive?q=1&n=1", code=201)
+    archive = [args[0], "http://" + b + "/archive", "--allow-http"]
+    intended = report("plan", *archive, env=env)
+    command("apply", *archive, "--approve", intended["approval"], "--quiesced", env=env)
+    assert report("plan", *archive, env=env)["standby_sha256"] == intended["standby_sha256"]
     old = src("GET", "/shop/second")
     src("DELETE", "/shop/second?rev=" + old["_rev"])
     retained = plan()
@@ -116,7 +123,39 @@ def exercise(a, b, seed):
     src("POST", "/shop/_bulk_docs", {"new_edits": False, "docs": [sibling]}, 201)
     final = report("check", *args, env=env, status=1)
     assert final["metrics"]["conflicts"] == 2 and "conflicts" in final["reasons"]
+    assert "standby_sha256" not in blocked
+    assert retained["standby_sha256"] == change["standby_sha256"]
+    if stop_source:
+        stop_source()
+    standby = {k: v for k, v in env.items() if k.startswith("COUCHDUET_B_")}
+
+    def audit(database, digest, status=0):
+        return report(
+            "audit",
+            database,
+            "--expect-sha256",
+            digest,
+            "--allow-http",
+            "--page-size",
+            "1",
+            env=standby,
+            status=status,
+        )
+
+    # B's shop database diverged during the conflict test. Its old approval cannot match.
+    assert not audit(args[1], retained["standby_sha256"], 1)["verified"]
+    digest = intended["standby_sha256"]
+    receipt = audit(archive[1], digest)
+    assert receipt["verified"] and receipt["metrics"] == dict(documents=3, attachments=2, tombstones=0)
+    second = dst("GET", "/archive/second")
+    dst("DELETE", "/archive/second?rev=" + second["_rev"])
+    changed = audit(archive[1], digest, 1)
+    assert not changed["verified"] and changed["metrics"]["tombstones"] == 1
     return dict(
+        audit_without_source=receipt,
+        source_stopped=bool(stop_source),
+        changed_revision_rejected=True,
+        new_tombstone_rejected=True,
         version=info["version"],
         verified=clean,
         conflicted=final,
@@ -132,5 +171,6 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("do not run with optimized Python")
     seed = secrets.token_hex(24)
-    with instance(*settings(seed, "a")) as a, instance(*settings(seed, "b")) as b:
-        print(json.dumps(exercise(a, b, seed), sort_keys=True))
+    with instance(*settings(seed, "b")) as b, ExitStack() as source:
+        a = source.enter_context(instance(*settings(seed, "a")))
+        print(json.dumps(exercise(a, b, seed, stop_source=source.close), sort_keys=True))

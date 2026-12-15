@@ -2,9 +2,20 @@
   "guests": 2,
   "hosts": "Rocky Linux 9.8, separate KubeVirt workers, rootless Podman",
   "image": "docker.io/library/couchdb@sha256:0ba6b4b8dd823232185fa2c7de04634b925be62f97c9b7cbece7dd9119470e17",
-  "observed_at": "2026-12-14T18:13:26+00:00",
+  "observed_at": "2026-12-15T00:02:56+00:00",
   "result": {
     "attachment_bytes_verified": 8756,
+    "audit_without_source": {
+      "metrics": {
+        "attachments": 2,
+        "documents": 3,
+        "tombstones": 0
+      },
+      "schema": 1,
+      "tool": "couchduet",
+      "verified": true
+    },
+    "changed_revision_rejected": true,
     "conflicted": {
       "healthy": false,
       "metrics": {
@@ -30,7 +41,9 @@
       "tool": "couchduet"
     },
     "exact_original_and_advanced_revision": true,
+    "new_tombstone_rejected": true,
     "retained_after_delete": true,
+    "source_stopped": true,
     "stale_plan_no_writes": true,
     "unrelated_create_blocked": true,
     "verified": {
@@ -55,5 +68,6 @@
     },
     "version": "3.5.3"
   },
-  "source_sha256": "b797c3aa2e579ac32ea4c94b7fd4dc994f19673a8cea35bf22f52d1032afd091"
+  "source_sha256": "35ba09e7ec39fa3cb502dccf8d389219282568ea0db4f1a360ae1b4a029f7419",
+  "transport": "WireGuard"
 }
