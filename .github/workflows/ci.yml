@@ -30,3 +30,4 @@ jobs:
         with:
           persist-credentials: false
       - run: make integration
+      - run: make compare

@@ -1,0 +1,50 @@
+{
+  "date_utc": "2026-12-15",
+  "observed": {
+    "Ubuntu-amd64": {
+      "couchdb": "3.5.3",
+      "image": "docker.io/library/couchdb@sha256:0ba6b4b8dd823232185fa2c7de04634b925be62f97c9b7cbece7dd9119470e17",
+      "results": {
+        "native": {
+          "delete_propagated": true,
+          "initial_revision_matched": true,
+          "live_revisions": 2,
+          "unrelated_document_added": true
+        },
+        "reviewed": {
+          "delete_propagated": false,
+          "initial_revision_matched": true,
+          "live_revisions": 1,
+          "unrelated_document_added": false
+        }
+      },
+      "schema": 1
+    },
+    "macOS-arm64": {
+      "couchdb": "3.5.3",
+      "image": "docker.io/library/couchdb@sha256:0ba6b4b8dd823232185fa2c7de04634b925be62f97c9b7cbece7dd9119470e17",
+      "results": {
+        "native": {
+          "delete_propagated": true,
+          "initial_revision_matched": true,
+          "live_revisions": 2,
+          "unrelated_document_added": true
+        },
+        "reviewed": {
+          "delete_propagated": false,
+          "initial_revision_matched": true,
+          "live_revisions": 1,
+          "unrelated_document_added": false
+        }
+      },
+      "schema": 1
+    }
+  },
+  "schema": 1,
+  "sha256": {
+    "bin/couchduet": "35ba09e7ec39fa3cb502dccf8d389219282568ea0db4f1a360ae1b4a029f7419",
+    "tests/compare_replicator.py": "d697454422161f57651b59aef2f191b810e775da1679d5cf2dd499f22cc82568",
+    "tests/integration.py": "a2252e4559ad8a236cf6f2f8148933dc8e4db16e315452f8c9796126bcdc7f03",
+    "tests/runtime.py": "d5bd4a6e43e1d36e81e900c14c86781c33f4708144793cccffbbb5aa499d7dea"
+  }
+}

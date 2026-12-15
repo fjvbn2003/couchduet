@@ -12,6 +12,30 @@ Useful for small, bounded databases with a quiet maintenance window.
 [bin/couchduet](bin/couchduet) runs on Linux and macOS with Python 3.9+.
 The CLI needs no packages, background worker or replication job stored in CouchDB.
 
+## Should the standby receive every revision?
+
+Use the [built-in replicator](https://docs.couchdb.org/en/stable/replication/intro.html)
+for ongoing changes or when an application needs to see divergent leaves.
+Choose couchduet for a reviewed copy to a quiet standby where a known
+conflict should stop unrelated writes before the transfer starts.
+
+We repeated three steps on CouchDB 3.5.3. The same changes were made in
+separate databases on the same two servers. We inspected the deletion
+revision, read both live leaves with `open_revs=all` and queried the
+unrelated document by ID. Native replication was one-shot, with no filter.
+
+| Observation on B | Native replicator | couchduet |
+| --- | --- | --- |
+| Initial copy of two documents | Same revisions | Same revisions |
+| Delete one on A and copy again | Deleted revision on B | Live document retained |
+| Edit the other on both sides | Two live leaves | B's version kept, plan blocked |
+| Add an unrelated document in that batch | Copied | Absent |
+
+Run `make compare` on a disposable Docker host.
+[Source](tests/compare_replicator.py) · [Observed versions and results](tests/replicator.json).
+A blocking preflight cannot roll back changes after an interrupted write.
+A retained document still counts as a difference.
+
 ## See the failure cases locally
 
 ```sh
