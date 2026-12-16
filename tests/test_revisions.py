@@ -115,24 +115,25 @@ class Fixture(BaseHTTPRequestHandler):
         self.send([], 201)
 
 
-class Revisions(unittest.TestCase):
-    def start(self, letter):
-        r = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
-        r.uuid = letter * 32
-        r.reads = r.doc_reads = 0
-        r.conflicts = {}
-        r.writes = []
-        r.moving = r.stall = False
-        r.failure = ""
-        r.docs = {}
-        r.url = "http://127.0.0.1:%d/shop" % r.server_port
-        self.addCleanup(r.server_close)
-        self.addCleanup(r.shutdown)
-        threading.Thread(target=r.serve_forever, args=(0.01,), daemon=True).start()
-        return r
+def start_peer(on_cleanup, letter):
+    r = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    r.uuid = letter * 32
+    r.reads = r.doc_reads = 0
+    r.conflicts = {}
+    r.writes = []
+    r.moving = r.stall = False
+    r.failure = ""
+    r.docs = {}
+    r.url = "http://127.0.0.1:%d/shop" % r.server_port
+    on_cleanup(r.server_close)
+    threading.Thread(target=r.serve_forever, args=(0.01,), daemon=True).start()
+    on_cleanup(r.shutdown)
+    return r
 
+
+class Revisions(unittest.TestCase):
     def setUp(self):
-        self.a, self.b = self.start("a"), self.start("b")
+        self.a, self.b = start_peer(self.addCleanup, "a"), start_peer(self.addCleanup, "b")
         self.a.docs["invoice"] = revision()
         self.args = [self.a.url, self.b.url]
 

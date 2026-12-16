@@ -1,6 +1,6 @@
 # couchduet
 
-[한국어](README.ko.md) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=couchduet) · [CI](https://github.com/fjvbn2003/couchduet/actions/workflows/ci.yml) · [Two-VM trial](tests/two-guest.json) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md) · [Security](SECURITY.md)
+[한국어](README.ko.md) · [Try locally](#delete-an-invoice-on-a) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=couchduet) · [Wiki](https://github.com/fjvbn2003/couchduet/wiki) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/fjvbn2003/couchduet/actions/workflows/ci.yml)
 
 **Review a one-way CouchDB copy before it changes a single document.**
 
@@ -11,6 +11,28 @@ Useful for small, bounded databases with a quiet maintenance window.
 
 [bin/couchduet](bin/couchduet) runs on Linux and macOS with Python 3.9+.
 The CLI needs no packages, background worker or replication job stored in CouchDB.
+
+## Delete an invoice on A
+
+On `main`, choose **Code → Download ZIP** and open the extracted `couchduet-main` directory. From a clone, use the root of the same branch.
+
+Run the real client against two temporary loopback HTTP fixtures. They simulate the CouchDB calls used in this example. No container or account is needed.
+
+```sh
+python3 -B tests/demo.py
+```
+
+Expected output
+
+```text
+Verified the same invoice revision on both local fixtures after copying.
+After deletion on A, B received 0 further writes.
+B kept invoice 43. check reported retained_docs.
+```
+
+The standby still has the original invoice. `check` exits 1 to flag that difference. Decide whether deletion must propagate before choosing this copy policy.
+
+[See the experiment and alternatives](https://fjvbn2003.github.io/duet-lab/cases/couchduet.html) · [Two-VM trial](tests/two-guest.json)
 
 ## Should the standby receive every revision?
 
@@ -157,3 +179,7 @@ on both and grant write access on B only for approved operations. Never
 put credentials in URLs. HTTPS uses system roots or the PEM bundle given
 with `--ca-file`. Only literal loopback permits HTTP without `--allow-http`.
 The latter is for isolated tests and sends credentials in cleartext.
+
+Use `main` for the local example. The [pre-release kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.1) contains an earlier snapshot with its own instructions.
+
+[Install and roll back](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.md) · [Report a problem or share a trial](https://github.com/fjvbn2003/couchduet/issues/new/choose) · [Branches](BRANCHING.md) · [Security](SECURITY.md)
