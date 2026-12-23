@@ -156,6 +156,8 @@ Bearer 인증을 설정했다면 `COUCHDUET_A_TOKEN`, `COUCHDUET_B_TOKEN`을 사
 HTTPS는 시스템 인증서 또는 `--ca-file`의 PEM 묶음을 사용합니다.
 루프백 IP 이외의 평문 HTTP는 `--allow-http`가 필요합니다. 인증 정보가 노출될 수 있어 격리 시험에만 사용하세요.
 
-위 실습은 `main` 기준입니다. [사전 릴리스 묶음](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.1)은 별도 안내가 포함된 이전 버전입니다.
+위 실습은 `main` 기준입니다. [오프라인 묶음 v0.1.0-rc.2](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2)에는 이 클라이언트와 별도 안내가 들어 있습니다.
 
-[설치와 롤백](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.ko.md) · [문제 제보와 시험 결과 공유](https://github.com/fjvbn2003/couchduet/issues/new/choose) · [브랜치 정책](BRANCHING.md) · [보안](SECURITY.md)
+같은 시리즈의 두 노드 도구: [pgduet](https://github.com/fjvbn2003/pgduet/blob/main/README.ko.md) (PostgreSQL) · [mariaduet](https://github.com/fjvbn2003/mariaduet/blob/main/README.ko.md) (MariaDB) · [valkeyduet](https://github.com/fjvbn2003/valkeyduet/blob/main/README.ko.md) (Valkey) · [clickduet](https://github.com/fjvbn2003/clickduet/blob/main/README.ko.md) (ClickHouse) · [etcdduet](https://github.com/fjvbn2003/etcdduet/blob/main/README.ko.md) (etcd) · [weedduet](https://github.com/fjvbn2003/weedduet/blob/main/README.ko.md) (SeaweedFS) · [sqliteduet](https://github.com/fjvbn2003/sqliteduet/blob/main/README.ko.md) (SQLite) · [natsduet](https://github.com/fjvbn2003/natsduet/blob/main/README.ko.md) (NATS JetStream) · [s3duet](https://github.com/fjvbn2003/s3duet/blob/main/README.ko.md) (S3) · [ociduet](https://github.com/fjvbn2003/ociduet/blob/main/README.ko.md) (OCI 이미지) · [gitduet](https://github.com/fjvbn2003/gitduet/blob/main/README.ko.md) (Git). [Duet Lab](https://github.com/fjvbn2003/duet-lab/blob/main/README.ko.md)에서 전체 도구를 비교하고 오프라인 묶음을 받을 수 있습니다.
+
+[설치와 롤백](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.ko.md) · [문제 제보와 시험 결과 공유](https://github.com/fjvbn2003/couchduet/issues/new/choose) · [브랜치 정책](BRANCHING.md) · [변경 기록](CHANGELOG.md) · [보안](SECURITY.md)
