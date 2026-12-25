@@ -7,6 +7,15 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Fix every command on databases with more than one shard, including those
+  created with the CouchDB 3 default of two. `plan`, `apply`, `verify` and
+  `audit` stopped with `incomplete or unstable changes feed`, and `check`
+  reported `source_invalid` or `target_invalid` on healthy, idle databases.
+  The scan compared two opaque sequence tokens from different endpoints. It
+  still requires the full document count and an unchanged database.
+  Replace the executable. Saved `standby_sha256` values remain valid.
+- State that both servers must be single-node. A multi-node cluster can return
+  different sequence tokens for an idle database, which stops the scan.
 - `tests/demo.py` runs a short local example with synthetic data, in English
   or Korean. The offline tests check its command and output against both READMEs.
 - `make compare` runs reviewed changes beside the CouchDB replicator. The

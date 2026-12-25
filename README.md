@@ -162,6 +162,12 @@ archive. The two hosts communicated through WireGuard.
   Use `--max-docs`, `--max-bytes`, `--page-size` (default 100) and
   `--timeout` (default 300 seconds for the command). Allow several times
   this memory and extra bandwidth for checks before and after a write.
+- Any shard count works, including the CouchDB 3 default of two. The two
+  databases can use different counts. Sequence tokens are opaque, so the
+  tool compares only tokens returned by the same endpoint.
+- Use single-node servers. In a three-node CouchDB 3.5.3 cluster, repeated
+  reads of an idle database returned different tokens. The tool then refuses
+  with `database changed during review`, or `apply` reports an expired review.
 - The tool checks attachment digests against the stored bytes. For gzip it
   also bounds decompression and compares the result to the JSON payload.
   Logical content comparisons use SHA-256. MD5 is a CouchDB compatibility

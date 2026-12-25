@@ -59,7 +59,9 @@ def exercise(a, b, seed, *, stop_source=None):
                 time.sleep(0.2)
         else:
             raise RuntimeError("CouchDB did not start")
-        request("PUT", "/shop?q=1&n=1", code=201)
+        # Keep the server's default shard count, as an ordinary PUT does.
+        request("PUT", "/shop", code=201)
+        assert request("GET", "/shop")["cluster"]["q"] > 1
     src, dst = endpoints
     name = "invoice/배송 #1"
     path = "/shop/" + quote(name, safe="")

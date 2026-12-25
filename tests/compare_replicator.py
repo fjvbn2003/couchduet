@@ -105,7 +105,7 @@ def exercise(a, b, seed):
     results = {}
     for db in ("native", "reviewed"):
         for req in endpoints:
-            req("PUT", f"/{db}?q=1&n=1", code=201)
+            req("PUT", f"/{db}", code=201)
         removed = f"/{db}/receipt"
         changed = f"/{db}/order"
         addition = f"/{db}/other"

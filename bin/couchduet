@@ -416,10 +416,10 @@ class Database:
                 need(type(deleted) is bool, "invalid tombstone")
                 yield key, sorted(ids), deleted
             if pending == 0:
-                need(
-                    stop == self.before["seq"] and len(seen) == total,
-                    "incomplete or unstable changes feed",
-                )
+                # Do not compare last_seq with update_seq. With several shards the two
+                # endpoints encode the same position differently. unchanged() compares
+                # update_seq with itself after the scan.
+                need(len(seen) == total, "incomplete or unstable changes feed")
                 return
             need(results and stop != since and len(seen) < total, "changes pagination stalled")
             since = stop

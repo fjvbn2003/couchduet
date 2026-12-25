@@ -84,7 +84,12 @@ class Fixture(BaseHTTPRequestHandler):
             last = first + len(rows)
             if s.stall:
                 rows, last = [], 0
-            self.send({"results": rows, "last_seq": str(last) + "-token", "pending": len(s.docs) - last})
+            pending = len(s.docs) - last
+            if s.short:
+                rows, pending = rows[:-1], 0
+            # Several shards. This endpoint lists them in another order than GET /shop.
+            suffix = "-reordered" if s.sharded else "-token"
+            self.send({"results": rows, "last_seq": str(last) + suffix, "pending": pending})
         elif u.path.endswith("/file"):
             self.send(s.compressed, compressed=True)
         else:
@@ -121,7 +126,7 @@ def start_peer(on_cleanup, letter):
     r.reads = r.doc_reads = 0
     r.conflicts = {}
     r.writes = []
-    r.moving = r.stall = False
+    r.moving = r.stall = r.sharded = r.short = False
     r.failure = ""
     r.docs = {}
     r.url = "http://127.0.0.1:%d/shop" % r.server_port
@@ -285,6 +290,29 @@ class Revisions(unittest.TestCase):
         command("plan", *self.args, status=1)
         self.a.moving = False
         self.a.stall = True
+        command("plan", *self.args, status=1)
+
+    def test_sharded_databases_with_differently_encoded_sequences(self):
+        # CouchDB 3 creates two shards by default. The same position then has
+        # one opaque token in the database information and another in the feed.
+        self.a.docs["second"] = revision("second")
+        self.a.sharded = self.b.sharded = True
+        for size in ("1", "2", "100"):
+            self.assertEqual(self.plan(0, "--page-size", size)["metrics"]["pending_docs"], 2)
+        plan = self.plan()
+        self.apply(plan["approval"])
+        command("verify", *self.args)
+        self.assertTrue(report("check", *self.args)["healthy"])
+        audited = report("audit", self.b.url, "--expect-sha256", plan["standby_sha256"])
+        self.assertTrue(audited["verified"])
+        self.a.moving = True
+        command("plan", *self.args, status=1)
+
+    def test_a_feed_that_ends_early_is_refused(self):
+        self.a.docs["second"] = revision("second")
+        self.a.short = True
+        command("plan", *self.args, status=1)
+        self.a.sharded = True
         command("plan", *self.args, status=1)
 
     def test_per_document_errors_or_missing_writes_prevent_success(self):
