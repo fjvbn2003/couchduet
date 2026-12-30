@@ -156,6 +156,11 @@ documents and two attachments from a separate archive database on B.
 The audit rejected a divergent copy and then a new tombstone on the
 archive. The two hosts communicated through WireGuard.
 
+Why does the [Ubuntu run](tests/ubuntu/two-guest.json) show four attachments
+in `check` and two in `audit`? Each `shop` database held two, and `check` counted
+both databases. After stopping A we audited B’s separate `archive` copy. It held
+two attachments. Deleting one document there caused the next audit to fail.
+
 ## Verification and limits
 
 - `check` and `verify` compare **live** documents and require equality,
@@ -194,7 +199,7 @@ put credentials in URLs. HTTPS uses system roots or the PEM bundle given
 with `--ca-file`. Only literal loopback permits HTTP without `--allow-http`.
 The latter is for isolated tests and sends credentials in cleartext.
 
-Use `main` for the local example. The [v0.1.0-rc.2 offline kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2) ships this client with its own instructions.
+Use `main` for the local example. The [v0.1.0-rc.2 offline kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2) contains an earlier build of `couchduet`. Use the instructions inside that kit.
 
 Two-node tools in the same series: [pgduet](https://github.com/fjvbn2003/pgduet) (PostgreSQL) · [mariaduet](https://github.com/fjvbn2003/mariaduet) (MariaDB) · [valkeyduet](https://github.com/fjvbn2003/valkeyduet) (Valkey) · [clickduet](https://github.com/fjvbn2003/clickduet) (ClickHouse) · [etcdduet](https://github.com/fjvbn2003/etcdduet) (etcd) · [weedduet](https://github.com/fjvbn2003/weedduet) (SeaweedFS) · [sqliteduet](https://github.com/fjvbn2003/sqliteduet) (SQLite) · [natsduet](https://github.com/fjvbn2003/natsduet) (NATS JetStream) · [s3duet](https://github.com/fjvbn2003/s3duet) (S3) · [ociduet](https://github.com/fjvbn2003/ociduet) (OCI images) · [gitduet](https://github.com/fjvbn2003/gitduet) (Git). [Duet Lab](https://github.com/fjvbn2003/duet-lab) compares them and ships the offline kit.
 

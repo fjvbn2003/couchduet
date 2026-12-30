@@ -142,6 +142,11 @@ bin/couchduet audit "$dst" --expect-sha256 "$SAVED_STANDBY_SHA256" --json
 별도 보관 DB에서 문서 3개와 첨부파일 2개를 읽었습니다. 리비전이 달라진 사본과
 보관 DB에 새로 생긴 삭제 기록을 모두 감지했습니다.
 
+[Ubuntu에서 얻은 기록](tests/ubuntu/two-guest.json)에 첨부 수가 4와 2로 나옵니다.
+`check`는 양쪽 `shop` DB에 두 개씩 있는 첨부를 합쳐서 셉니다. A를 멈추고 나서는
+B에 따로 보관한 `archive` 사본만 `audit`으로 검사했습니다. 이 사본에 있던 첨부는
+두 개였습니다. 사본에서 문서 하나를 지우자 다음 검사가 실패했습니다.
+
 ## 점검 범위와 한도
 
 - `check`와 `verify`는 살아 있는 문서의 일치를 요구합니다. 보존한 문서 때문에 반영 후에도
@@ -168,7 +173,7 @@ Bearer 인증을 설정했다면 `COUCHDUET_A_TOKEN`, `COUCHDUET_B_TOKEN`을 사
 HTTPS는 시스템 인증서 또는 `--ca-file`의 PEM 묶음을 사용합니다.
 루프백 IP 이외의 평문 HTTP는 `--allow-http`가 필요합니다. 인증 정보가 노출될 수 있어 격리 시험에만 사용하세요.
 
-위 실습은 `main` 기준입니다. [오프라인 묶음 v0.1.0-rc.2](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2)에는 이 클라이언트와 별도 안내가 들어 있습니다.
+위 실습은 `main` 기준입니다. [오프라인 묶음 v0.1.0-rc.2](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2)에는 이전 버전의 `couchduet`이 들어 있습니다. 그 묶음에서는 동봉한 안내를 따르세요.
 
 같은 시리즈의 두 노드 도구: [pgduet](https://github.com/fjvbn2003/pgduet/blob/main/README.ko.md) (PostgreSQL) · [mariaduet](https://github.com/fjvbn2003/mariaduet/blob/main/README.ko.md) (MariaDB) · [valkeyduet](https://github.com/fjvbn2003/valkeyduet/blob/main/README.ko.md) (Valkey) · [clickduet](https://github.com/fjvbn2003/clickduet/blob/main/README.ko.md) (ClickHouse) · [etcdduet](https://github.com/fjvbn2003/etcdduet/blob/main/README.ko.md) (etcd) · [weedduet](https://github.com/fjvbn2003/weedduet/blob/main/README.ko.md) (SeaweedFS) · [sqliteduet](https://github.com/fjvbn2003/sqliteduet/blob/main/README.ko.md) (SQLite) · [natsduet](https://github.com/fjvbn2003/natsduet/blob/main/README.ko.md) (NATS JetStream) · [s3duet](https://github.com/fjvbn2003/s3duet/blob/main/README.ko.md) (S3) · [ociduet](https://github.com/fjvbn2003/ociduet/blob/main/README.ko.md) (OCI 이미지) · [gitduet](https://github.com/fjvbn2003/gitduet/blob/main/README.ko.md) (Git). [Duet Lab](https://github.com/fjvbn2003/duet-lab/blob/main/README.ko.md)에서 전체 도구를 비교하고 오프라인 묶음을 받을 수 있습니다.
 
