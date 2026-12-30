@@ -42,6 +42,41 @@ def api(addr, password):
     return call
 
 
+def resolve_partition(src, dst, args, env):
+    """Edit one document on both sides, keep A's version and copy again. Add an index on A."""
+    for request in (src, dst):
+        request("PUT", "/partition", code=201)
+    args = [x.replace("/shop", "/partition") for x in args]
+
+    def copy():
+        p = report("plan", *args, env=env)
+        command("apply", *args, "--quiesced", "--approve", p["approval"], env=env)
+        return p
+
+    base = src("PUT", "/partition/order", {"value": 1}, 201)["rev"]
+    copy()
+    kept = src("PUT", "/partition/order", {"value": "A", "_rev": base}, 201)["rev"]
+    lost = dst("PUT", "/partition/order", {"value": "B", "_rev": base}, 201)["rev"]
+    assert report("plan", *args, env=env, status=1)["blocked"]
+    # README copies the losing document with the replicator. This request does the same.
+    other = dst("GET", "/partition/order?revs=true")
+    src("POST", "/partition/_bulk_docs", {"new_edits": False, "docs": [other]}, 201)
+    assert report("plan", *args, env=env, status=1)["blocked"]
+    src("DELETE", "/partition/order?rev=" + lost)
+    index = src("POST", "/partition/_index", {"index": {"fields": ["value"]}, "name": "by-value"})
+    src("PUT", "/partition/later", {"value": 2}, 201)
+    p = copy()
+    assert [x["action"] for x in p["changes"]] == ["create", "advance", "not_copied"]
+    assert p["changes"][2]["id"] == index["id"]
+    leaves = [r("GET", "/partition/order?deleted_conflicts=true") for r in (src, dst)]
+    assert leaves[0] == leaves[1] and leaves[1]["_rev"] == kept and leaves[1]["_deleted_conflicts"]
+    dst("GET", "/partition/" + index["id"], code=404)
+    command("verify", *args, env=env)
+    assert report("check", *args, env=env)["healthy"]
+    audit = ["audit", args[1], "--allow-http", "--expect-sha256", p["standby_sha256"]]
+    assert report(*audit, env=env)["verified"]
+
+
 def exercise(a, b, seed, *, stop_source=None):
     env = {}
     endpoints = []
@@ -74,6 +109,8 @@ def exercise(a, b, seed, *, stop_source=None):
     first = src("PUT", path, {"value": 1, "_attachments": attachment}, 201)
     src("PUT", "/shop/second", {"key": 1}, 201)
     args = ["http://" + a + "/shop", "http://" + b + "/shop", "--allow-http", "--page-size", "1"]
+
+    resolve_partition(src, dst, args, env)
 
     def plan(status=0):
         return report("plan", *args, env=env, status=status)
@@ -166,6 +203,8 @@ def exercise(a, b, seed, *, stop_source=None):
         exact_original_and_advanced_revision=True,
         attachment_bytes_verified=len(base64.b64decode(text)) + len(base64.b64decode(data)),
         unrelated_create_blocked=True,
+        resolved_conflict_copied=True,
+        design_docs_not_copied=True,
     )
 
 

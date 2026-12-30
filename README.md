@@ -98,7 +98,8 @@ bin/couchduet plan "$src" "$dst"
 | B's leaf is in A's supplied ancestry | Advance along the existing branch |
 | Same revision and application body, including attachments | Leave it alone |
 | Missing or deleted on A, live on B | Retain B's version and report drift |
-| Multiple leaves, divergent revisions, missing ancestry, a tombstone on B facing a live A, or same revision with different data | Block the entire batch |
+| Conflict resolved on A by deleting the losing revision, B's leaf in A's ancestry | Copy the live leaf and the deleted leaves together |
+| Two or more live leaves, divergent revisions, missing ancestry, a tombstone on B facing a live A, or same revision with different data | Block the entire batch |
 | Neither side has a live document | Ignore deletion history |
 
 Choose which data to preserve before approving. Plans include IDs and revision
@@ -122,6 +123,25 @@ fails, keep traffic stopped, preserve both databases, inspect a fresh plan
 and resolve conflicts in the application. Never treat a timeout as authorization
 to switch traffic. The command does not promote a node.
 
+### Resolve a conflict
+
+Both sides edited `order-1`, and the plan is blocked. Back up both databases.
+Keep clients stopped and choose the version to keep.
+
+1. Copy B's version of this document to A. Send a one-shot
+   [`_replicate`](https://docs.couchdb.org/en/stable/api/server/common.html#replicate)
+   request to A with B as `source`, A as `target` and `"doc_ids": ["order-1"]`.
+   A must be able to reach B for this step.
+2. Read `GET /orders/order-1?conflicts=true` on A. It shows both revisions.
+3. Delete the revision you do not keep, on A only, with
+   `DELETE /orders/order-1?rev=LOSING_REVISION`.
+4. Run a new `plan`. A listed revision after the first one is a deleted leaf.
+   Review it and run `apply`.
+
+Do not delete the losing revision on B. A tombstone on B that faces a live
+document on A blocks the batch. If A and B deleted opposite versions, the plan
+also stays blocked, because a copy would delete both.
+
 ## Verify B when A is unavailable
 
 A successful comparison can miss data lost from both copies. Starting
@@ -142,7 +162,8 @@ The hash binds the normalized B URL, server UUID, purge sequence, document
 IDs, leaf revisions, live content, attachments and existing standby
 tombstones. Retained documents stay in scope. An A-only tombstone is
 never copied. The [changes feed](https://docs.couchdb.org/en/stable/api/database/changes.html)
-must provide one unambiguous leaf per ID. Old revision history and the
+must provide at most one live leaf per ID. Deleted leaves are part of the
+checkpoint. Design documents are not. Old revision history and the
 database update sequence can differ after replication. They are excluded
 from the checkpoint. Each scan separately checks for concurrent changes.
 
@@ -185,8 +206,15 @@ two attachments. Deleting one document there caused the next audit to fail.
   also bounds decompression and compares the result to the JSON payload.
   Logical content comparisons use SHA-256. MD5 is a CouchDB compatibility
   check. It cannot establish authenticity.
-- Only ordinary documents with standard revision IDs are supported. Design
-  documents stop the scan. Local documents, security settings, users,
+- Design documents hold indexes, views and validation functions. They are never
+  copied. `plan` lists each one whose revision differs as `not_copied`. `check`
+  stays healthy when they differ. Its text output says that they were not
+  compared, and `--json` does not. `audit` ignores them. They count toward `--max-docs`.
+  Deploy them on B separately and confirm them before a switchover.
+- A validation function on B can reject some documents of a batch and accept
+  the others. `apply` then fails. Correct the cause and review a new plan.
+- Only ordinary documents with standard revision IDs are copied. Other
+  unsupported IDs stop the scan. Local documents, security settings, users,
   historical bodies, purge history and complete deletion history are outside
   this copy. Compacted ancestry can require manual reconciliation.
   Keep an independent database backup.

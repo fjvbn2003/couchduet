@@ -78,6 +78,7 @@ class Fixture(BaseHTTPRequestHandler):
             for key in page:
                 row = dict(id=key, changes=[dict(rev=s.docs[key]["_rev"])])
                 row["changes"] += s.conflicts.get(key, [])
+                row["changes"] += [dict(rev=x["_rev"]) for x in s.leaves.get(key, [])]
                 if s.docs[key].get("_deleted") is True:
                     row["deleted"] = True
                 rows.append(row)
@@ -98,6 +99,15 @@ class Fixture(BaseHTTPRequestHandler):
                 return self.send({}, 404)
             s.doc_reads += 1
             doc = s.docs[key]
+            extra = s.leaves.get(key, [])
+            if q.get("conflicts") == ["true"] and q.get("deleted_conflicts") == ["true"]:
+                live = [x["_rev"] for x in extra if "_deleted" not in x]
+                live += [x["rev"] for x in s.conflicts.get(key, [])]
+                gone = [x["_rev"] for x in extra if "_deleted" in x]
+                lists = dict(_conflicts=live, _deleted_conflicts=gone)
+                fields = {k: v for k, v in doc.items() if k != "_revisions"}
+                return self.send({**fields, **{k: v for k, v in lists.items() if v}})
+            doc = next((x for x in extra if q.get("rev") == [x["_rev"]]), doc)
             if (
                 q.get("rev") != [doc["_rev"]]
                 or q.get("revs") != ["true"]
@@ -116,15 +126,37 @@ class Fixture(BaseHTTPRequestHandler):
             return self.send([{"id": "sensitive", "error": "forbidden"}], 201)
         for doc in body["docs"]:
             if s.failure != "dropped":
-                s.docs[doc["_id"]] = doc
+                s.store(doc)
         self.send([], 201)
 
 
+def ancestry(doc):
+    start = doc["_revisions"]["start"]
+    return ["%d-%s" % (start - i, x) for i, x in enumerate(doc["_revisions"]["ids"])]
+
+
+class Peer(ThreadingHTTPServer):
+    def store(self, doc):
+        """Keep the leaves of a revision tree. A live leaf wins over a deleted one."""
+        key = doc["_id"]
+        held = [self.docs[key]] if key in self.docs else []
+        held += [x for x in self.leaves.pop(key, []) if x["_rev"] != doc["_rev"]]
+        if any(doc["_rev"] in ancestry(x)[1:] for x in held):
+            keep = held
+        else:
+            keep = [x for x in held if x["_rev"] not in ancestry(doc)] + [doc]
+        keep.sort(key=lambda x: ("_deleted" not in x, x["_rev"]), reverse=True)
+        self.docs[key] = keep[0]
+        if keep[1:]:
+            self.leaves[key] = keep[1:]
+
+
 def start_peer(on_cleanup, letter):
-    r = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    r = Peer(("127.0.0.1", 0), Fixture)
     r.uuid = letter * 32
     r.reads = r.doc_reads = 0
     r.conflicts = {}
+    r.leaves = {}
     r.writes = []
     r.moving = r.stall = r.sharded = r.short = False
     r.failure = ""
@@ -216,6 +248,75 @@ class Revisions(unittest.TestCase):
             side.conflicts["invoice"] = [dict(rev="2-" + "b" * 32)]
             self.assertTrue(self.plan(1)["blocked"])
             side.conflicts.clear()
+
+    def test_two_live_leaves_are_not_read_or_copied(self):
+        self.a.store(revision(value="A", history="ca"))
+        self.a.store(revision(value="B", history="ba"))
+        self.b.docs["invoice"] = revision()
+        self.assertEqual(self.plan(1)["metrics"]["body_bytes"], len(json.dumps(revision())))
+        self.assertEqual(self.b.writes, [])
+
+    def test_conflict_resolved_on_a_is_copied_with_its_deleted_leaf(self):
+        # B still holds the revision that lost on A. It is an ancestor of the deleted leaf.
+        for loser in (revision(), revision(value="B", history="ba")):
+            self.a.docs.clear()
+            self.a.leaves.clear()
+            self.b.docs = {"invoice": loser}
+            self.b.leaves.clear()
+            self.a.store(revision(value="A", history="ca"))
+            self.a.store(revision(history="dba", _deleted=True))
+            self.a.docs["another"] = revision("another")
+            plan = self.plan()
+            self.assertEqual([x["action"] for x in plan["changes"]], ["create", "advance"])
+            self.assertEqual(plan["changes"][1]["source"], ["2-" + "c" * 32, "3-" + "d" * 32])
+            self.apply(plan["approval"])
+            self.assertEqual((self.a.docs, self.a.leaves), (self.b.docs, self.b.leaves))
+            self.assertEqual(self.plan()["changes"], [])
+            command("verify", *self.args)
+            self.assertTrue(report("check", *self.args)["healthy"])
+            audit = ["audit", self.b.url, "--expect-sha256", plan["standby_sha256"]]
+            self.assertTrue(report(*audit)["verified"])
+            del self.b.leaves["invoice"]
+            self.assertFalse(report(*audit, status=1)["verified"])
+
+    def test_deleted_leaves_on_b_survive_an_ordinary_update(self):
+        self.b.store(revision())
+        self.b.store(revision(history="ef", _deleted=True))
+        plan = self.plan()
+        self.assertEqual(plan["changes"], [])
+        self.a.docs["invoice"] = revision(value="two", history="ba")
+        plan = self.plan()
+        self.apply(plan["approval"])
+        self.assertEqual(self.b.docs["invoice"]["value"], "two")
+        self.assertEqual(self.b.leaves["invoice"][0]["_rev"], "2-" + "e" * 32)
+        audit = ["audit", self.b.url, "--expect-sha256", plan["standby_sha256"]]
+        self.assertTrue(report(*audit)["verified"])
+
+    def test_opposite_resolutions_never_delete_both_versions(self):
+        self.a.store(revision(value="A", history="ca"))
+        self.a.store(revision(history="dba", _deleted=True))
+        self.b.store(revision(value="B", history="ba"))
+        self.b.store(revision(history="eca", _deleted=True))
+        self.assertEqual([x["action"] for x in self.plan(1)["changes"]], ["conflict"])
+        self.args.reverse()
+        self.assertEqual([x["action"] for x in self.plan(1)["changes"]], ["conflict"])
+        self.assertEqual(self.a.writes + self.b.writes, [])
+
+    def test_all_leaves_deleted_counts_as_deleted(self):
+        self.a.store(revision(history="ca", _deleted=True))
+        self.a.store(revision(history="ba", _deleted=True))
+        self.assertEqual(self.plan()["changes"], [])
+        self.b.docs["invoice"] = revision()
+        self.assertEqual([x["action"] for x in self.plan()["changes"]], ["retain"])
+        self.args.reverse()
+        self.assertEqual([x["action"] for x in self.plan(1)["changes"]], ["conflict"])
+
+    def test_leaf_lists_must_match_the_changes_feed(self):
+        self.a.store(revision(value="A", history="ca"))
+        self.a.store(revision(history="dba", _deleted=True))
+        self.a.leaves["invoice"][0]["_deleted"] = "yes"
+        command("plan", *self.args, status=1)
+        self.assertEqual(self.b.writes, [])
 
     def test_revision_body_must_match_leaf_and_history(self):
         for k, v in [
@@ -321,10 +422,41 @@ class Revisions(unittest.TestCase):
             self.apply(self.plan()["approval"], 1)
         self.assertEqual(len(self.b.writes), 2)
 
-    def test_design_docs_and_same_server_are_refused(self):
+    def test_design_docs_are_reported_and_never_copied(self):
+        before = self.plan()["standby_sha256"]
         self.a.docs["_design/v"] = revision("_design/v")
-        command("plan", *self.args, status=1)
-        del self.a.docs["_design/v"]
+        self.a.docs["_design/both"] = self.b.docs["_design/both"] = revision("_design/both")
+        self.a.docs["_design/old"] = revision("_design/old", history="ba", _deleted=True)
+        plan = self.plan()
+        listed = dict(id="_design/v", action="not_copied", source=["1-" + "a" * 32], target=[])
+        self.assertEqual([x["action"] for x in plan["changes"]], ["create", "not_copied"])
+        self.assertEqual(plan["changes"][1], listed)
+        # duet-lab refuses reports with other fields.
+        fields = "schema tool source target blocked metrics changes standby_sha256 approval"
+        self.assertEqual(set(plan), set(fields.split()))
+        self.assertEqual(plan["standby_sha256"], before)
+        self.assertEqual(plan["metrics"]["source_docs"], 1)
+        self.assertEqual(plan["metrics"]["tombstones"], 0)
+        self.assertIn('not_copied "_design/v" []', command("plan", *self.args))
+        self.apply(plan["approval"])
+        self.assertEqual(set(self.b.docs), {"invoice", "_design/both"})
+        self.assertIn("Design documents were not compared", command("verify", *self.args))
+        self.assertIn("HEALTHY. Design documents were not compared", command("check", *self.args))
+        checked = report("check", *self.args)
+        self.assertTrue(checked["healthy"])
+        self.assertEqual(set(checked["metrics"]), set(plan["metrics"]))
+        self.assertNotIn("design", " ".join(plan["metrics"]))
+        audited = report("audit", self.b.url, "--expect-sha256", before)
+        self.assertEqual(audited["metrics"]["documents"], 1)
+        # They still count toward the limit, because the changes feed lists them.
+        command("plan", *self.args, "--max-docs", "3", status=1)
+
+    def test_an_unsupported_id_is_named(self):
+        self.a.docs["bad\\id"] = revision("bad\\id")
+        with self.assertRaisesRegex(RuntimeError, 'unsupported document or attachment ID "bad'):
+            self.plan()
+
+    def test_same_server_is_refused(self):
         self.b.uuid = self.a.uuid
         command("plan", *self.args, status=1)
         self.assertIn("identity_mismatch", report("check", *self.args, status=1)["reasons"])

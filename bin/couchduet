@@ -152,7 +152,7 @@ def read_limited(reply, limit):
     return data
 
 
-def health(args, nodes, reasons, metrics):
+def health(args, nodes, reasons, metrics, note=""):
     result = dict(schema=1, tool=TOOL, healthy=not reasons, nodes=nodes, reasons=reasons, metrics=metrics)
     if args.json:
         print(json.dumps(result, sort_keys=True))
@@ -167,7 +167,7 @@ def health(args, nodes, reasons, metrics):
     elif reasons:
         print("DEGRADED " + ", ".join(reasons))
     else:
-        print("HEALTHY")
+        print("HEALTHY" + (". " + note if note else ""))
     return int(bool(reasons))
 
 
@@ -333,7 +333,7 @@ def safe_id(name):
         and "\\" not in name
         and all(32 <= ord(c) < 0xD800 or 0xE000 <= ord(c) <= 0x10FFFF for c in name)
         and len(name.encode()) <= 2048,
-        "unsupported document or attachment ID",
+        "unsupported document or attachment ID " + json.dumps(name)[:200],
     )
     return quote(name, safe="")
 
@@ -352,6 +352,7 @@ class Database:
         self.db = client.path
         self.url = client.origin + self.db
         self.docs = {}
+        self.designs = {}
         self.bodies = {}
         self.size = 0
         self.attachments = 0
@@ -397,7 +398,8 @@ class Database:
             for row in results:
                 need(isinstance(row, dict), "invalid changes entry")
                 key = row.get("id")
-                safe_id(key)
+                if not (isinstance(key, str) and key.startswith("_design/")):
+                    safe_id(key)
                 need(
                     key not in seen and len(seen) < total,
                     "duplicate document or incorrect document count",
@@ -469,14 +471,30 @@ class Database:
             sha256=hashlib.sha256(body).hexdigest(), mime=entry["content_type"], revpos=entry["revpos"]
         )
 
-    def read(self, key, head):
+    def live_leaf(self, key, heads):
+        # A conflict resolved by deleting the losing revision keeps that deleted leaf.
+        path = self.db + "/" + safe_id(key) + "?conflicts=true&deleted_conflicts=true"
+        doc = decode(self.get(path, self.args.max_bytes))
+        live, deleted = doc.get("_conflicts", []), doc.get("_deleted_conflicts", [])
+        need(
+            isinstance(live, list)
+            and isinstance(deleted, list)
+            and all(isinstance(rev, str) for rev in [doc.get("_rev"), *live, *deleted])
+            and sorted([doc["_rev"], *live, *deleted]) == heads,
+            "document leaves differ from changes feed",
+        )
+        return None if live else doc["_rev"]
+
+    def read(self, key, head, deleted=False):
         path = self.db + "/" + safe_id(key)
         query = urlencode(dict(rev=head, revs="true", attachments="true", att_encoding_info="true"))
         raw = self.get(path + "?" + query, self.args.max_bytes - self.size)
         self.size += len(raw)
         doc = decode(raw)
         need(
-            doc.get("_id") == key and doc.get("_rev") == head and "_deleted" not in doc,
+            doc.get("_id") == key
+            and doc.get("_rev") == head
+            and (doc.get("_deleted") is True if deleted else "_deleted" not in doc),
             "document differs from changes feed",
         )
         lineage = history(doc, head)
@@ -486,20 +504,33 @@ class Database:
         content["_attachments"] = {
             name: self.attachment(path, head, name, v) for name, v in attachments.items()
         }
-        self.bodies[key] = raw
+        self.bodies.setdefault(key, {})[head] = raw
         return dict(history=lineage, sha256=approval(content))
 
     def scan(self):
         self.before = self.identity()
+        tombstones = 0
         for key, heads, deleted in self.leaves():
+            tombstones += deleted
             meta = dict(heads=heads, deleted=deleted)
-            if len(heads) == 1 and not deleted:
-                meta.update(self.read(key, heads[0]))
+            if key.startswith("_design/"):
+                # Indexes, views and validation functions stay out of the copy.
+                if not deleted:
+                    self.designs[key] = heads
+                continue
+            if not deleted:
+                live = heads[0] if len(heads) == 1 else self.live_leaf(key, heads)
+                if live:
+                    meta.update(self.read(key, live))
+                    if len(heads) > 1:
+                        meta["live"] = live
+                        meta["resolved"] = {
+                            rev: self.read(key, rev, True) for rev in heads if rev != live
+                        }
             self.docs[key] = meta
-        need(
-            sum(int(x["deleted"]) for x in self.docs.values()) == self.before["deleted"],
-            "changes feed tombstone count mismatch",
-        )
+        need(tombstones == self.before["deleted"], "changes feed tombstone count mismatch")
+        self.documents = sum(not x["deleted"] for x in self.docs.values())
+        self.tombstones = len(self.docs) - self.documents
         self.unchanged()
 
     def unchanged(self):
@@ -521,8 +552,31 @@ class Database:
         )
 
 
+def live(doc):
+    return doc.get("live", doc["heads"][0])
+
+
+def shown(doc):
+    # The live leaf comes first. Any others are deleted unless the plan reports a conflict.
+    return sorted(doc["heads"], key=lambda rev: rev != live(doc)) if doc else []
+
+
+def ancestors(doc):
+    # Earlier revisions of every leaf, including branches that ended in a deletion.
+    return {rev for leaf in [doc, *doc.get("resolved", {}).values()] for rev in leaf["history"][1:]}
+
+
+def merged(a, b):
+    """The leaves B holds after it receives every leaf of A."""
+    if not b:
+        return a
+    heads = (set(a["heads"]) - ancestors(b)) | (set(b["heads"]) - ancestors(a))
+    return dict(a, heads=sorted(heads))
+
+
 def action(a, b):
-    if (a and len(a["heads"]) != 1) or (b and len(b["heads"]) != 1):
+    # Two live leaves have no "history", because neither is the document to copy.
+    if any(doc and not doc["deleted"] and "history" not in doc for doc in (a, b)):
         return "conflict"
     if not a or a["deleted"]:
         return "retain" if b and not b["deleted"] else "skip"
@@ -530,9 +584,10 @@ def action(a, b):
         return "create"
     if b["deleted"]:
         return "conflict"
-    if a["heads"] == b["heads"]:
+    if live(a) == live(b):
         return "same" if a["sha256"] == b["sha256"] else "conflict"
-    if b["heads"][0] in a["history"][1:]:
+    # B may have deleted the revision that A kept. Copying would then leave no live leaf.
+    if live(b) in ancestors(a) and live(a) not in ancestors(b):
         return "advance"
     return "conflict"
 
@@ -542,8 +597,12 @@ def checkpoint(database, docs):
     # compacted. A tombstone has a leaf but no live body to compare.
     leaves = {}
     for key, doc in docs.items():
-        need(len(doc["heads"]) == 1, "multiple leaves on standby. Resolve conflicts separately")
-        leaves[key] = [doc["heads"][0], doc["deleted"], doc.get("sha256")]
+        need(
+            doc["deleted"] or "history" in doc,
+            "multiple live leaves on standby. Resolve conflicts separately",
+        )
+        heads = doc["heads"]
+        leaves[key] = [heads if len(heads) > 1 else heads[0], doc["deleted"], doc.get("sha256")]
     return approval(
         ["couchduet-standby-v1", database.url, database.before["uuid"], database.before["purge"], leaves]
     )
@@ -555,9 +614,9 @@ def audit(args, target):
     return report_audit(
         args,
         checkpoint(db, db.docs),
-        documents=db.before["live"],
+        documents=db.documents,
         attachments=db.attachments,
-        tombstones=db.before["deleted"],
+        tombstones=db.tombstones,
     )
 
 
@@ -571,8 +630,8 @@ def compare(a, b):
                 dict(
                     id=key,
                     action=verb,
-                    source=(left or {}).get("heads", []),
-                    target=(right or {}).get("heads", []),
+                    source=shown(left),
+                    target=shown(right),
                 )
             )
 
@@ -580,15 +639,20 @@ def compare(a, b):
         return sum(x["action"] == verb for x in changes)
 
     metrics = dict(
-        source_docs=a.before["live"],
-        target_docs=b.before["live"],
+        source_docs=a.documents,
+        target_docs=b.documents,
         pending_docs=count("create") + count("advance"),
         retained_docs=count("retain"),
         conflicts=count("conflict"),
         attachments=a.attachments + b.attachments,
-        tombstones=a.before["deleted"] + b.before["deleted"],
+        tombstones=a.tombstones + b.tombstones,
         body_bytes=a.size + b.size,
     )
+    # duet-lab reads this report and refuses unknown fields or metrics. List them as changes.
+    for key in sorted(a.designs.keys() | b.designs.keys()):
+        left, right = a.designs.get(key, []), b.designs.get(key, [])
+        if left != right:
+            changes.append(dict(id=key, action="not_copied", source=left, target=right))
     plan = dict(
         schema=1,
         tool=TOOL,
@@ -603,7 +667,7 @@ def compare(a, b):
         for change in changes:
             if change["action"] in ("create", "advance"):
                 key = change["id"]
-                expected[key] = a.docs[key]
+                expected[key] = merged(a.docs[key], b.docs.get(key))
         plan["standby_sha256"] = checkpoint(b, expected)
         plan["approval"] = approval([plan, a.before, a.docs, b.before, b.docs])
     return plan
@@ -629,11 +693,18 @@ def perform(args, src, dst):
         raise Refused("both URLs resolve to the same CouchDB server UUID")
     plan = compare(a, b)
     metrics = plan["metrics"]
+    note = "Design documents were not compared" if a.designs or b.designs else ""
     if args.cmd in ("plan", "apply") and not plan["blocked"]:
         copies = [x["id"] for x in plan["changes"] if x["action"] in ("create", "advance")]
-        projected = b.size + sum(len(a.bodies[k]) - len(b.bodies.get(k, b"")) for k in copies)
+        projected = b.size
+        for key in copies:
+            old = b.bodies.get(key, {})
+            new = {**old, **a.bodies[key]}
+            heads = merged(a.docs[key], b.docs.get(key))["heads"]
+            projected += sum(len(new[rev]) for rev in heads) - sum(map(len, old.values()))
+        held = b.before["live"] + b.before["deleted"]
         need(
-            len(b.docs.keys() | set(copies)) <= args.max_docs,
+            held + len(set(copies) - b.docs.keys()) <= args.max_docs,
             "projected target exceeds --max-docs. No batch sent",
         )
         need(projected <= args.max_bytes, "projected target exceeds --max-bytes. No batch sent")
@@ -662,11 +733,13 @@ def perform(args, src, dst):
             )
             if metrics[field]
         ]
-        return health(args, nodes, reasons, metrics)
+        return health(args, nodes, reasons, metrics, note)
     if args.cmd == "verify":
-        if plan["changes"]:
+        if any(x["action"] != "not_copied" for x in plan["changes"]):
             raise Refused("live documents or revisions differ. Inspect a fresh plan")
         print("Verified %d live documents and their attachments" % metrics["source_docs"])
+        if note:
+            print(note)
         return 0
     if plan["blocked"] or args.approve != plan["approval"]:
         raise Refused("conflict or expired review. No batch sent")
@@ -674,7 +747,7 @@ def perform(args, src, dst):
     if changes:
         a.unchanged()
         b.unchanged()
-        b.submit([a.bodies[x["id"]] for x in changes])
+        b.submit([raw for x in changes for raw in a.bodies[x["id"]].values()])
         after = Database(dst, args)
         after.scan()
         a.unchanged()
