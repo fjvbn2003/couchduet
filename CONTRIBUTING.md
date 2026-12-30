@@ -2,8 +2,43 @@
 
 [한국어](CONTRIBUTING.ko.md) · [Branches and releases](BRANCHING.md) · [Security](SECURITY.md)
 
-A useful first contribution can be a failing test, clearer example,
-translation or a brief account of a restore drill. Exercise a conflict with more than one live revision.
+A has a new document called `another`. Meanwhile, both sites edited `invoice`
+independently. If the copy creates `another` on B, you have a useful regression
+to report.
+
+## Check the document outside the conflict
+
+Run the [revision tests](tests/test_revisions.py) on Linux or macOS with
+Python 3.9+. These tests run without CouchDB.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_revisions.py -k test_divergent_documents -k test_missing_ancestry
+```
+
+When the two histories of `invoice` diverge, the plan must withhold approval.
+Check that B saw zero writes, including writes for `another`. The second test
+checks that a truncated revision history cannot establish ancestry.
+
+## Why does the attachment count fall from four to two?
+
+The [runtime helper](tests/runtime.py) starts two CouchDB containers from a
+pinned image, binds each to its own loopback port and removes them by ID on exit.
+Use a local Docker engine or substitute `podman` for `docker`.
+
+```sh
+RUNTIME=docker make integration
+```
+
+Read the last JSON line of the [integration test](tests/integration.py).
+
+- `verified.metrics.attachments` is 4. We read two attachments on A and two on B.
+- After A stops, `audit_without_source.metrics.attachments` is 2. This check
+  reads one archive database on B. Look for three documents there too.
+- Deleting one document leaves a tombstone. The earlier approval must fail
+  the audit. Look for `new_tombstone_rejected` set to `true`.
+
+When comparing with [the two-VM counts](https://fjvbn2003.github.io/duet-lab/cases/couchduet.html#ubuntu),
+record which databases you read at each step.
 
 ## Start with a small reproduction
 
@@ -11,13 +46,13 @@ translation or a brief account of a restore drill. Exercise a conflict with more
    Include the command, versions, expected behavior and the smallest
    synthetic fixture that demonstrates the problem.
 2. Fork the project and create a short-lived branch from current `main`.
-3. Run the offline checks below, add a failing regression and run them again
-   after the fix. Exercise the changed behavior on a disposable host.
+3. For a bug, show the failing case before the fix and run the full checks
+   after the change.
 4. Open a focused pull request against `main`. Describe the risk to existing
    data, test output, compatibility and how an operator can roll back.
    Drafts are welcome for early feedback.
 
-### Offline
+### Other local tests
 
 ```sh
 make lint test
@@ -27,16 +62,6 @@ make lint test
 checks what readers see in [English](README.md) and [Korean](README.ko.md).
 If behavior changes, run `python3 -B tests/demo.py` and `python3 -B tests/demo.py --lang ko`.
 Explain the new result in both guides. Keep real addresses and credentials out of examples.
-
-### Small live test
-
-Use a clean test account and a separate host. Integration scripts can
-create and remove containers, networks, volumes or local fixtures with
-reserved names. Keep production credentials and data off this host.
-
-```sh
-make integration
-```
 
 ## Safety and review
 
