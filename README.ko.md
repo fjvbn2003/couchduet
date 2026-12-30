@@ -1,6 +1,6 @@
 # couchduet
 
-[English](README.md) · [로컬 실습](#a에서-청구서-삭제하기) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=couchduet&lang=ko) · [Wiki](https://github.com/fjvbn2003/couchduet/wiki) · [기여 방법](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [CI](https://github.com/fjvbn2003/couchduet/actions/workflows/ci.yml)
+[English](README.md) · [그림으로 보기](#b에-남은-청구서와-보류된-새-문서) · [로컬 실습](#a에서-청구서-삭제하기) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=couchduet&lang=ko) · [Wiki](https://github.com/fjvbn2003/couchduet/wiki) · [기여 방법](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [CI](https://github.com/fjvbn2003/couchduet/actions/workflows/ci.yml)
 
 **CouchDB 두 대 사이에서 어떤 문서가 바뀔지 검토한 뒤 리비전 ID와 첨부 파일을 그대로 복사합니다.**
 
@@ -30,6 +30,14 @@ B에 청구서 43이 남아 있습니다. check 결과는 retained_docs입니다
 대기 서버에 원래 청구서가 남아 `check`의 종료 코드는 1입니다. 청구서 삭제까지 전달해야 하는 업무인지 먼저 판단하세요.
 
 [실험 결과와 다른 방식 비교](https://fjvbn2003.github.io/duet-lab/cases/ko/couchduet.html) · [두 VM 실측](tests/two-guest.json)
+
+### B에 남은 청구서와 보류된 새 문서
+
+[![A에서 삭제한 문서 한 건이 B의 사본에는 남아 있습니다.](docs/recovery.ko.svg)](https://fjvbn2003.github.io/duet-lab/flow.html?tool=couchduet&lang=ko&step=1)
+
+로컬 예제에서는 B에 43번 청구서가 남습니다. 아래 비교 실험에서는 다른 문서의 수정이 충돌하자 함께 복사하려던 새 문서도 B에 들어가지 않았습니다. 문서별 리비전과 첨부 파일을 확인하세요.
+
+[직접 조작하기](https://fjvbn2003.github.io/duet-lab/flow.html?tool=couchduet&lang=ko&step=1) · [짧은 GIF 보기](https://fjvbn2003.github.io/duet-lab/animations/couchduet.ko.gif) · [복구 전 확인 순서](https://github.com/fjvbn2003/duet-lab/wiki/Recovery-decisions-KO)
 
 ## 대기 서버가 모든 리비전을 받아야 하나요?
 

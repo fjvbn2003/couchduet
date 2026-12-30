@@ -1,6 +1,6 @@
 # couchduet
 
-[한국어](README.ko.md) · [Try locally](#delete-an-invoice-on-a) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=couchduet) · [Wiki](https://github.com/fjvbn2003/couchduet/wiki) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/fjvbn2003/couchduet/actions/workflows/ci.yml)
+[한국어](README.ko.md) · [Illustrated drill](#a-retained-invoice-and-a-blocked-batch) · [Try locally](#delete-an-invoice-on-a) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=couchduet) · [Wiki](https://github.com/fjvbn2003/couchduet/wiki) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/fjvbn2003/couchduet/actions/workflows/ci.yml)
 
 **Review a one-way CouchDB copy before it changes a single document.**
 
@@ -33,6 +33,14 @@ B kept invoice 43. check reported retained_docs.
 The standby still has the original invoice. `check` exits 1 to flag that difference. Decide whether deletion must propagate before choosing this copy policy.
 
 [See the experiment and alternatives](https://fjvbn2003.github.io/duet-lab/cases/couchduet.html) · [Two-VM trial](tests/two-guest.json)
+
+### A retained invoice and a blocked batch
+
+[![A has deleted the document. The reviewed copy retains one live document on B.](docs/recovery.svg)](https://fjvbn2003.github.io/duet-lab/flow.html?tool=couchduet&lang=en&step=1)
+
+The local demo keeps invoice 43 on B. In the comparison below a conflicting edit to a different document also blocked a new document in the same batch. Check revisions and attachment contents for each document.
+
+[Interactive walkthrough](https://fjvbn2003.github.io/duet-lab/flow.html?tool=couchduet&lang=en&step=1) · [Watch the GIF](https://fjvbn2003.github.io/duet-lab/animations/couchduet.gif) · [Recovery checklist](https://github.com/fjvbn2003/duet-lab/wiki/Recovery-decisions)
 
 ## Should the standby receive every revision?
 
