@@ -76,6 +76,23 @@ def resolve_partition(src, dst, args, env):
     audit = ["audit", args[1], "--allow-http", "--expect-sha256", p["standby_sha256"]]
     assert report(*audit, env=env)["verified"]
 
+    # The application's query requires the specific index. It cannot fall back to a scan.
+    query = {
+        "selector": {"value": {"$eq": "A"}},
+        "fields": ["_id"],
+        "use_index": [index["id"], "by-value"],
+        "allow_fallback": False,
+    }
+    expected = [{"_id": "order"}]
+    assert src("POST", "/partition/_find", query)["docs"] == expected
+    refused = dst("POST", "/partition/_find", query, code=400)
+    assert refused.get("error")
+    # Install the same fixture index explicitly. The document checkpoint is unchanged.
+    installed = dst("POST", "/partition/_index", {"index": {"fields": ["value"]}, "name": "by-value"})
+    assert installed["id"] == index["id"]
+    assert dst("POST", "/partition/_find", query)["docs"] == expected
+    assert report(*audit, env=env)["verified"]
+
 
 def exercise(a, b, seed, *, stop_source=None):
     env = {}

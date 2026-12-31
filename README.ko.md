@@ -165,6 +165,23 @@ ID마다 살아 있는 리비전이 하나 이하여야 합니다. 삭제된 리
 B에 따로 보관한 `archive` 사본만 `audit`으로 검사했습니다. 이 사본에 있던 첨부는
 두 개였습니다. 사본에서 문서 하나를 지우자 다음 검사가 실패했습니다.
 
+## 검증은 통과했는데 주문 조회가 실패합니다
+
+[CouchDB 3.5.3 시험](tests/integration.py)에서는 양쪽에 일반 문서가 두 건씩 있었습니다.
+`check`, `verify`, `audit`은 모두 통과했습니다. 그런데 `plan`에는 `not_copied`가 한 건
+남았습니다. A에서 만든 `by-value` 인덱스의 디자인 문서였습니다.
+
+주문 한 건을 찾는 [Mango 쿼리](https://docs.couchdb.org/en/stable/api/database/find.html)에
+`use_index`를 지정하고 `allow_fallback`을 `false`로 설정했습니다.
+
+| 조회한 때 | A | B |
+| --- | --- | --- |
+| 일반 문서만 복사한 뒤 | HTTP 200, `order` 한 건 | HTTP 400 |
+| 같은 인덱스를 B에 따로 만든 뒤 | HTTP 200, `order` 한 건 | HTTP 200, `order` 한 건 |
+
+두 번째에도 같은 검증값으로 `audit`을 통과했습니다. 전환 전에는 앱이 요구하는
+인덱스와 뷰의 정의를 B에서 확인하고, 실제로 쓸 조회를 같은 조건으로 실행하세요.
+
 ## 점검 범위와 한도
 
 - `check`와 `verify`는 살아 있는 문서의 일치를 요구합니다. 보존한 문서 때문에 반영 후에도

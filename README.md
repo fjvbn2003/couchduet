@@ -182,6 +182,23 @@ in `check` and two in `audit`? Each `shop` database held two, and `check` counte
 both databases. After stopping A we audited B’s separate `archive` copy. It held
 two attachments. Deleting one document there caused the next audit to fail.
 
+## The checks passed. Why did the order lookup fail?
+
+In the [CouchDB 3.5.3 test](tests/integration.py) both servers held two ordinary documents.
+`check`, `verify` and `audit` passed. One `not_copied` entry remained in `plan`.
+It was the design document for the `by-value` index on A.
+
+We requested the index with `use_index` and set `allow_fallback` to `false` in the
+[Mango query](https://docs.couchdb.org/en/stable/api/database/find.html).
+
+| When we ran the query | A | B |
+| --- | --- | --- |
+| After copying the documents | HTTP 200, one `order` | HTTP 400 |
+| After installing the same index separately on B | HTTP 200, one `order` | HTTP 200, one `order` |
+
+The same checkpoint still passed `audit`. Before switching traffic, check the required
+indexes and views on B and run the application's queries with their original options.
+
 ## Verification and limits
 
 - `check` and `verify` compare **live** documents and require equality,
